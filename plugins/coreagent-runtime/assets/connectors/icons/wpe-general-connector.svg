@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="200" height="200" viewBox="0 0 200 200">
+  <rect width="200" height="200" rx="44" fill="#00A859"/>
+  <!-- 插脚（左） -->
+  <rect x="30" y="81" width="26" height="12" rx="6" fill="#FFFFFF"/>
+  <rect x="30" y="107" width="26" height="12" rx="6" fill="#FFFFFF"/>
+  <!-- 插头主体：白色徽章 + 白底绿字 108 -->
+  <rect x="62" y="58" width="84" height="84" rx="18" fill="#FFFFFF"/>
+  <image href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGwAAABsBAMAAAB9SEr+AAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAbUExURQCLVP///2nFqgGpgI7Uvju4leL07gCcbcDm2qLhu20AAAE9SURBVFjD7dZBT8MgFAdwQlu7o282umMxxvN68ew87L6LZ4kmXmdiyI6bn1w3EFjbYfgfTJa8d6FAfzwCtEEQFIIZM2bMmDE7CzYVh6iXzXpfbvSjbfjUr8KHHLDWdhg6vF74YTStA1MD5jo1zffFBd3Y+oSaoMrhJN3gZFlHl7bhI2aLU6xwTP2yLmIlnWJViu0gNiGE1TuIGULYzwYizBDEnuk/JykeMHaULmO7DcbidDln0mAsSpfDonRZLJzmLCY2GKswtoJYhS2JgpjEtltBTGJHWSWZe+Wlz8rkZ9o41vbZIsneLZuJHiuTv6A3W963fdal2CA8kxg7WsgMJjEWjn8eqzAWp/ubTf1zoTPYVfLPNR9nK9qKkXSebUdVrWfRJSik8+z66XYklvQVV+/49sqMGTNmzM6CfQNX0FKOxcNBbQAAAABJRU5ErkJggg==" xlink:href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGwAAABsBAMAAAB9SEr+AAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAbUExURQCLVP///2nFqgGpgI7Uvju4leL07gCcbcDm2qLhu20AAAE9SURBVFjD7dZBT8MgFAdwQlu7o282umMxxvN68ew87L6LZ4kmXmdiyI6bn1w3EFjbYfgfTJa8d6FAfzwCtEEQFIIZM2bMmDE7CzYVh6iXzXpfbvSjbfjUr8KHHLDWdhg6vF74YTStA1MD5jo1zffFBd3Y+oSaoMrhJN3gZFlHl7bhI2aLU6xwTP2yLmIlnWJViu0gNiGE1TuIGULYzwYizBDEnuk/JykeMHaULmO7DcbidDln0mAsSpfDonRZLJzmLCY2GKswtoJYhS2JgpjEtltBTGJHWSWZe+Wlz8rkZ9o41vbZIsneLZuJHiuTv6A3W963fdal2CA8kxg7WsgMJjEWjn8eqzAWp/ubTf1zoTPYVfLPNR9nK9qKkXSebUdVrWfRJSik8+z66XYklvQVV+/49sqMGTNmzM6CfQNX0FKOxcNBbQAAAABJRU5ErkJggg==" x="72" y="68" width="64" height="64"/>
+  <!-- 线缆（右） -->
+  <path d="M146 100 H 172" stroke="#FFFFFF" stroke-width="12" stroke-linecap="round"/>
+</svg>

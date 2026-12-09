@@ -1,0 +1,42 @@
+{
+  "name": "@coreagent/desktop",
+  "version": "0.1.0-p0",
+  "productName": "CoreAgent",
+  "description": "CoreAgent desktop workspace for local AI agents",
+  "author": "CoreAgent",
+  "private": true,
+  "type": "module",
+  "main": "dist-electron/main.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.electron.json && tsc -p tsconfig.preload.json && node ../../scripts/bundle_preload.mjs && tsc -p tsconfig.renderer.json && vite build",
+    "renderer:dev": "vite --host 127.0.0.1 --port 5173",
+    "electron:dev": "electron .",
+    "start": "electron ."
+  },
+  "dependencies": {
+    "@coreagent/agent-session": "workspace:*",
+    "@coreagent/connector-gateway": "workspace:*",
+    "@coreagent/contracts": "workspace:*",
+    "@coreagent/path-policy": "workspace:*",
+    "@coreagent/runtime-supervisor": "workspace:*",
+    "@coreagent/workspace-index": "workspace:*",
+    "@deepseek-ai/dsh": "0.2.3-alpha.2",
+    "@deepseek-ai/dsh-tools": "0.2.3-alpha.2",
+    "@deepseek-ai/dsh-typert-protocol": "0.2.3-alpha.2",
+    "semver": "^7.8.6",
+    "yaml": "^2.9.1",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@fontsource-variable/archivo": "^5.2.8",
+    "@fontsource/ibm-plex-mono": "^5.2.6",
+    "@types/react": "^19.2.2",
+    "@types/react-dom": "^19.2.2",
+    "@vitejs/plugin-react": "^5.0.4",
+    "electron": "^44.11.5",
+    "lucide-react": "^0.468.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "vite": "^7.1.12"
+  }
+}

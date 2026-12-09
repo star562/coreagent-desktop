@@ -1,0 +1,24 @@
+{
+  "name": "@coreagent/agent-session",
+  "version": "0.1.0-p0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "1.4.0",
+    "@coreagent/contracts": "workspace:*",
+    "@coreagent/path-policy": "workspace:*",
+    "@coreagent/runtime-supervisor": "workspace:*",
+    "@deepseek-ai/dsh": "0.2.3-alpha.2",
+    "yaml": "^2.9.1",
+    "zod": "^3.25.76"
+  }
+}

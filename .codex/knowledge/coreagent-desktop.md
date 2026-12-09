@@ -1,0 +1,179 @@
+# CoreAgent Desktop 项目知识
+
+## 产品与技术路线
+
+- 产品名与平台品牌统一为 `CoreAgent`，中文优先。
+- 路线为 DSH-first：聊天、会话、工作区、插件、技能和模型配置直接使用官方
+  DSH Harness，不维护平行界面或第二套模型编辑器。
+- Electron 只负责桌面窗口、私有 Runtime、数据隔离、品牌、兼容治理、打包与
+  企业安全边界。
+- 固定上游 `@deepseek-ai/dsh@0.2.3-alpha.2`，通过 Cordis Patch、Client Slot
+  和本地 Bundle 扩展，不修改 DSH 源码。
+
+## 当前界面与品牌
+
+- 首页直接加载中文 DSH Harness，不再进入 CoreAgent 自建任务/Runtime 控制台。
+- 上游“内测声明”通过受控 Onboarding 配置隐藏，正常模式和安全恢复路径均验收。
+- 浅色和深色主题分别使用 `CoreAgent-Light-v2.png` 与
+  `CoreAgent-Dark-v2.png`。
+- 模型名称、模型 ID、API 地址和 API Key 统一在 `设置 > 模型` 配置；聊天端
+  只选择已经配置的模型。
+- 最新界面要求精简导航：不注册“能力中心”，侧栏通过全局样式隐藏 DSH 的重复
+  “更多”菜单，`conversation.input.dock` 不再注册快捷任务。旧组件代码可以保留，
+  但必须保持不可达，验收时断言这些入口在 DOM 中不可见。
+- 左侧“插件市场”通过官方 `remote.pluginMarket` 读取
+  `https://cdn.jsdelivr.net/npm/dsh-plugin-catalog/index.json`，并以
+  `https://unpkg.com/dsh-plugin-catalog@2026.1129.29323/index.json` 作为固定
+  版本备用索引。主源搜索超时或失败时自动回退，详情读取和安装沿用本次成功的
+  索引。通过 `setIndexes()` 只补充缺失的主备源，保留用户自定义索引；目录成功
+  结果缓存 6 小时。安装前展示包名、作者、版本、Registry、来源和兼容性。
+  安装通过 CoreAgent 内置 `pnpm add --save-exact --ignore-scripts
+  --ignore-workspace` 写入当前 Profile，不依赖系统 pnpm，也不会误识别父级源码
+  workspace；随后用官方 `pluginManager.listBundles()` 复核版本、启用状态和运行
+  入口，不能只凭按钮或安装器返回值宣称成功。官方
+  `pluginManager.installBundle()` 仍保留为运行环境缺少桌面桥接时的后备路径。
+- 插件卡和技能卡均显示“已安装”标记。插件详情提取 README Markdown 截图：
+  相对路径经 `api/plugin-market/detail-file`，外部图片只允许无凭据 HTTPS 并
+  设置 `no-referrer`；最多展示 8 张并支持大图预览。
+- DSH 0.2.3 的 `pluginMarket.readEntryDetail()` 必须传五个参数：
+  索引 URL、包名、版本、语言、`{ refresh: false }`。少传第四或第五个参数会
+  使详情读取失败。
+- 左侧“技能”通过当前会话的官方 `remote.skills.list({ sessionId })` 读取。
+  页面提供精选/全部卡片、来源筛选、排序、搜索、上传和创建。上传支持文件夹、
+  单个 `SKILL.md` 与 ZIP，保存到 `<DSH_HOME>/skills`；创建标准 `SKILL.md`
+  后经官方注册表刷新。当前没有默认接入第三方 `dsh-skills-manager`，不能对外
+  声称已完成该插件集成。
+- 技能页工具栏提供“技能市场”弹窗。主进程 `SkillMarketService` 聚合
+  `clawhub.ai/api/v1/skills|search|download` 与
+  `skills.sh/api/search|download`，搜索结果按下载量或安装量降序。ClawHub ZIP
+  下载到临时目录后交给 `SkillLibrary.import()`；skills.sh 的 `{files}` 清单
+  先逐项校验相对路径、文件数、展开体积，再写成临时目录并复用同一个导入器。
+  禁止执行第三方安装脚本，同名技能不覆盖，安装后重新读取 DSH 技能注册表。
+- 自动化任务继续使用官方 `schedules` 面板，不再依赖能力中心中转。
+- `@ebony-vinyl/dsh-our-free-model@2.9.2` 是正常模式默认 Bundle，首次启动直接
+  写入隔离 Profile；设置中移除 CoreAgent 自定义“免费模型”入口，只保留该包
+  提供的原生 `Our Free Model` 页面。默认安装必须复核依赖、Bundle 启用列表、
+  包目录、精确版本和运行入口，不自动启用 LAN、读取系统凭据或切换模型。该包
+  依赖较重，桌面安装上限为 10 分钟。真实 Electron 验收会打开上游原生页面，
+  截图位于 `.tmp/coreagent-free-models-native.png`。
+- 关闭窗口和应用退出统一经过 `ExitCoordinator`，显示中文确认框；取消时保留
+  Runtime，确认后只执行一次 `controller.shutdown()` 再退出。自动化可通过
+  `CORECONA_CAPTURE=1` 或 `CORECONA_SKIP_EXIT_CONFIRMATION=1` 跳过。
+- 模型提醒先读取 `session.modelCatalog()`；实时目录为空时再检查
+  `llm.listConfigurableProviders()` 与 `settings.describe()` 中的已保存模型。
+  连续两次确认空调才弹出，存在模型或检测失败时保持静默。
+- Electron 页面加载后会安装标题观察器，持续把 `document.title` 和窗口标题
+  保持为 `CoreAgent`，避免被 DSH 上游页面回写。
+
+## Runtime 与数据边界
+
+- Runtime 使用项目内 `vendor/node`，DSH 只从应用依赖图解析，不使用 PATH 中的
+  全局 `dsh` 或全局 Node。
+- Runtime PATH 同时优先加入 `vendor/node/bin` 与 `vendor/pnpm/bin`。打包脚本
+  复制固定 `pnpm@9.15.0`，并生成无扩展名的 `pnpm`/`pnpx` 可执行入口；原始 npm
+  包只有 `.cjs`，POSIX 的 `spawn("pnpm")` 不会自动解析扩展名。打包自检必须
+  只使用内置 Node 和 pnpm 目录，不能把开发机全局 pnpm 留在 PATH 中。
+- 开发数据目录为 `CoreAgent-Dev`，打包版为系统用户数据目录下的 `CoreAgent`。
+- 默认仅监听 `127.0.0.1`，一次性认证 token 仅由 Electron 主进程持有，加载后从
+  窗口 URL 清除。
+- 启动前清理继承的 `DSH_*` 和常见凭据环境变量，并向 Runtime 设置
+  `DSH_TELEMETRY_DISABLED=1` 与 `DSH_PERMISSION_MODE=workspace-write`。
+- 现有 DSH Home 只做指纹比对，不迁移、不覆盖、不混用凭据。
+- DSH 0.2.3 的持久化设置位于
+  `profiles/coreagent-p0/cordis.patch.yml`；根目录 `settings.yaml` 仅作为旧版
+  一次性导入格式。CoreAgent 直接维护当前 Profile Patch，并在每次启动时保留
+  用户已有条目、注释和模型配置。
+
+## Electron 安全
+
+- `contextIsolation: true`、`sandbox: true`、`nodeIntegration: false`，并挂载
+  `dist-electron/preload.cjs`。IPC 同时校验发送窗口身份与启动页/当前 Runtime
+  Origin；缺失 preload 会导致技能导入和创建按钮显示“桌面服务不可用”。
+- 禁止 webview、弹窗和离开 Runtime Origin 的导航；外链交给系统浏览器。
+- 浏览器权限默认拒绝，只允许受信 Runtime Origin 的剪贴板写入。
+- 打包版关闭 DevTools 和开发者快捷键。
+- 自动化验收使用独立 `--user-data-dir` 与 `CoreAgent-Dev`，避免单实例锁冲突。
+
+## 兼容与恢复
+
+- `compatibility/manifest.json` 是 DSH 扩展契约，当前 `manifestVersion: 2`。
+- 正常 Profile：`dsh-base -> dsh-web-app -> @coreagent/runtime-bundle`。
+- 安全 Profile：`dsh-base -> dsh-web-app`，不加载任何 CoreAgent 扩展。
+- 启动前校验 DSH/Web 版本、Runtime Node、Electron 主版本、Bundle 顺序、
+  Patch Target、Client Slot、Remote Contract、Onboarding、Bundle
+  `engines.dsh` 和扩展文件哈希。
+- Slot 契约来源按上游模块拆分：`main` 检查 ui-layout，`conversation.*`
+  检查 ui-conversation，其余检查 ui-sidebar。
+- 扩展 Bundle 的 `package.json`、`cordis.patch.yml`、`dist/index.js`、
+  `dist/client.js` 必须匹配 SHA-256；缺失、替换、符号链接或目录穿越都会阻止
+  正常模式。
+- `@0imzero/dsh-workspace-menu@2.1.0` 仍访问 Cordis 3 的 `ctx.root`。CoreAgent
+  只对精确版本、`lib/index.js` 和固定源哈希应用
+  `ctx[Symbol.for("cordis.root")]` 修补，目标哈希同样校验，并记录到
+  `.coreagent/compatibility-patches.json`；源变化、未知版本和路径越界均拒绝。
+- 正常模式失败时控制器自动尝试一次安全模式。只因 Bundle 损坏而恢复时，
+  Onboarding 仍可在确认上游契约后安全写入，因此内测声明仍保持隐藏。
+- 若 Onboarding 契约本身不可验证，安全模式不修改 Profile Patch，宁可显示
+  上游通知也不盲写设置。
+- `CORECONA_ALLOW_UNVERIFIED_DSH=1` 只能在开发环境绕过上游契约；
+  Extension Bundle 完整性失败始终阻断正常模式。
+- DSH Cordis 客户端运行时使用 `new Function` 动态加载插件，当前无法启用严格
+  `script-src 'self'` CSP。不要用修改上游或移除插件机制来消除 Electron 开发
+  警告；该风险作为发布前兼容项跟踪。
+
+## 构建与验收
+
+- `pnpm test`：构建与 84 个单元测试。
+- `pnpm verify:office`：实测创建并重新读取 DOCX、PPTX、XLSX，再用内置
+  LibreOffice Kit 渲染 PDF。当前开发机已通过；打包版仍未内置 primary Python
+  runtime，不能把开发机通过等同于所有用户机器可用。
+- `pnpm bundle:lock`：重新计算并写入扩展 Bundle 四个关键文件哈希。
+- `pnpm capture:ui`：开发版正常模式真实 Electron 验收。
+- 正常模式验收覆盖精简导航、官方自动化任务、插件市场真实目录终态、技能
+  上传/创建、技能市场搜索/来源切换/真实下载、技能调用策略以及 1440/1080
+  内外层横向溢出。
+- `CORECONA_TEST_MARKET_INSTALL=dsh-plan-note pnpm capture:ui` 会在隔离
+  Home 中真实安装并复核 `dsh-plan-note@0.1.2`，同时断言卡片“已安装”标记。
+- `CORECONA_TEST_MARKET_INSTALL=dsh-theme-jing-chiyang` 已验证
+  `dsh-theme-jing-chiyang@1.3.0` 在无全局 pnpm 的打包版中可以真实安装。
+- `CORECONA_TEST_MARKET_DETAIL=dsh-codinput pnpm capture:ui` 会验证
+  `dsh-codinput@0.6.2` 的 README 截图实际加载，并打开大图预览。
+- `pnpm capture:ui` 现已覆盖默认免费模型 Profile 校验、原生页面渲染、插件
+  搜索、月下载量热门排序、已安装标记、自动化会话创建、技能对话创建与图标
+  元数据，以及横向溢出检查。
+- 打包版已在无全局 pnpm 的隔离 PATH 中验证 jsDelivr 超时后从 unpkg 备用源
+  加载目录，详情打开并加载 6 张 README 截图，随后真实安装
+  `dsh-plan-note@0.1.2` 并复核 Profile、版本和运行入口。
+- `CORECONA_TEST_AGENT_PRESET=minimal pnpm capture:ui`：验证新版 DSH 的 minimal
+  Agent 预设路径。
+- `pnpm capture:ui:safe`：开发版显式安全模式验收。
+- `pnpm package:mac`：生成未签名 macOS arm64 发行 ZIP、DMG 和 SHA256SUMS。
+- `pnpm package:dmg`：从已验证 ZIP 单独重建 DMG。
+- `pnpm capture:ui:packaged`：校验 ZIP 后依次跑正常模式、显式安全模式、
+  Bundle 损坏自动恢复。
+- `CORECONA_EXPECT_SAFE_MODE=1` 可期望“未请求安全模式但自动回退”的场景。
+- 当前最终产物：
+  `dist-packages/CoreAgent-mac-arm64.zip`，437,046,989 bytes，SHA-256
+  `3623bc44f4a221a82efc9b83d336e4bdf315d2037f00b5b35e038fb6c9e38c1d`；
+  `dist-packages/CoreAgent-mac-arm64.dmg`，746,301,728 bytes，SHA-256
+  `17dde4a93b92b4975e503daab871cba2388ae8eeb1ca1632459121f5e6a6c078`。
+  `dist-packages/SHA256SUMS` 同时记录 ZIP 与 DMG。
+- 当前 ZIP 已通过打包版正常模式、显式安全模式、损坏 Bundle 自动恢复验收；
+  旧全局-store Profile 副本已真实迁移到 CoreAgent 私有 store，随后安装
+  `@ebony-vinyl/dsh-our-free-model@2.9.2` 并通过原生设置页验收；
+  在移除开发机全局 pnpm 的 PATH 后，发行 ZIP 内真实安装
+  `dsh-plan-note@0.1.2` 与 `dsh-theme-jing-chiyang@1.3.0` 成功；jsDelivr
+  超时后的 unpkg 目录回退、详情截图和真实安装也通过；DMG 已通过
+  `hdiutil verify`。
+
+## 发布前剩余项
+
+- macOS Developer ID 签名与公证。
+- Windows x64 安装包与真实 Runtime 验证。
+- 第三方插件白名单、来源/哈希/签名和信任范围。
+- 社区插件常驻策略与冲突矩阵见 `docs/PLUGIN_MATRIX.md`；当前只有
+  `dsh-plugin-workspace-archive` 适合直接作为默认常驻候选。
+- macOS Keychain / Windows Credential Manager 长期凭据托管。
+- 更新包 HTTPS 来源、发布者签名、SHA-256、版本回滚保护。
+- 企业策略、持久化审计、脱敏日志策略和可关闭遥测。
+- 有效真实模型 API Key 下的聊天回复验收。

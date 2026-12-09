@@ -1,0 +1,23 @@
+{
+  "archive": "/Applications/DSH NEXT.app/Contents/Resources/app.asar",
+  "packages": [
+    "node_modules/@agents-anywhere/dsh-bridge-next",
+    "node_modules/meshcall",
+    "node_modules/meshcall/node_modules/zod",
+    "node_modules/ajv",
+    "node_modules/fast-deep-equal",
+    "node_modules/fast-uri",
+    "node_modules/json-schema-traverse",
+    "node_modules/require-from-string",
+    "node_modules/ajv-formats",
+    "node_modules/ws",
+    "node_modules/@opentelemetry/api",
+    "node_modules/meshcall-router-darwin-arm64",
+    "node_modules/qrcode",
+    "node_modules/dijkstrajs",
+    "node_modules/pngjs",
+    "node_modules/@dataiku/uv",
+    "node_modules/@dataiku/uv-darwin-arm64"
+  ],
+  "files": 4288
+}

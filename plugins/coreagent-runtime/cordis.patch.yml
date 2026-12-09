@@ -1,0 +1,42 @@
+- id: ui-brand-official
+  disabled: true
+
+# The official experimental bundle owns the plugin-market service. CoreAgent
+# patches that row instead of inserting a second provider with the same service
+# name; enabling the official bundle later must not fail with an EEXIST error.
+- id: plugin-market
+  disabled: !!js "!ctx.get('profileContext')"
+  config:
+    indexes:
+      - https://gcore.jsdelivr.net/gh/realguan/dsh-plugin-market@dist/dsh-index.json
+      - https://unpkg.com/dsh-plugin-catalog@2026.1129.29323/index.json
+    fetchTimeoutMs: 45000
+    maxBytes: 33554432
+    cacheTtlMs: 21600000
+    detailNpmFileSources:
+      - unpkg
+      - jsdelivr
+      - npmmirror
+
+- id: ui-plugin-market
+  disabled: true
+
+# Forge ships a full review board as its own sidebar entry. CoreAgent keeps the
+# worktree/forge tools but hides that extra product surface, because the shell
+# owns navigation and a second "code review" workspace only adds noise.
+- id: forge-panel
+  disabled: true
+
+# The review board is registered directly by the experimental Forge UI client,
+# independently of the server-side forge-panel row above.
+- id: ui-forge
+  disabled: true
+
+- id: forge-review
+  disabled: true
+
+- insert:
+    - id: coreagent-runtime-spine
+      name: "@coreagent/runtime-bundle"
+      config:
+        heartbeatIntervalMs: 2000

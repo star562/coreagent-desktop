@@ -1,0 +1,10 @@
+packages:
+  - apps/*
+  - packages/*
+  - connectors/*
+  - plugins/*
+  - "!plugins/dsh-bridge-next"
+
+onlyBuiltDependencies:
+  - electron
+  - esbuild

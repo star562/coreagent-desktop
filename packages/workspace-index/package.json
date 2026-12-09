@@ -1,0 +1,19 @@
+{
+  "name": "@coreagent/workspace-index",
+  "version": "0.1.0-p0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@coreagent/contracts": "workspace:*",
+    "@coreagent/path-policy": "workspace:*"
+  }
+}

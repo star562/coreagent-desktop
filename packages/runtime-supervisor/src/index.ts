@@ -1,0 +1,1780 @@
+import {
+  execFileSync,
+  spawn,
+  type ChildProcessByStdio,
+} from "node:child_process";
+import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  readlinkSync,
+  rmdirSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { createRequire } from "node:module";
+import { createConnection } from "node:net";
+import { basename, delimiter, dirname, join, relative, resolve } from "node:path";
+import type { Readable } from "node:stream";
+import { Document, parseDocument } from "yaml";
+import { createIsolatedRuntimeEnvironment, type CoreAgentPaths } from "@coreagent/path-policy";
+import type {
+  RuntimeCompatibility,
+  RuntimeState,
+  RuntimeStatus,
+} from "@coreagent/contracts";
+
+export const CORE_AGENT_PROFILE_NAME = "coreagent-p0";
+
+/**
+ * pnpm auto-installs every missing peer of a community plugin. Wide peer
+ * ranges (`>=0.1.7-rc.1 <0.3.0-0`) then resolve to the oldest release, which
+ * predates the DSH internals this build pins and crashes the Runtime at import
+ * time. Deriving the override set from the bundled DSH manifest keeps every
+ * Profile on the exact copies this CoreAgent build was tested against.
+ */
+export const PROFILE_PEER_OVERRIDES = {
+  "@deepseek-ai/cordis": "4.2.0-alpha.1",
+  "@deepseek-ai/dsh-hmr": "0.2.3-alpha.2",
+  "@deepseek-ai/cordis-plugin-include": "1.2.0-alpha.1",
+  "@deepseek-ai/cordis-plugin-loader": "1.2.0-alpha.1",
+  "@deepseek-ai/cordis-plugin-timer": "1.3.0-alpha.1",
+  "@deepseek-ai/dsh-acp-app": "0.2.3-alpha.2",
+  // WorkBuddy imports these through wide peer ranges. They are not listed as
+  // dependencies of the bundled DSH package, so the manifest-derived guard
+  // below cannot discover them on its own.
+  "@deepseek-ai/dsh-agent": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-agent-loop": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-agent-instructions": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-agent-tool-presentation": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-app-boot": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-attachment": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-base": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-brand": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-client-ui-agent-preset": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-client-ui-cordis": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-cmdline": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-command-compact": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-command-goal": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-commands": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-compaction-basic": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-compaction-tool-result-pruner": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-cordis-client-runner": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-experimental-inspector-profile": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-fs-local": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-goal": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-goal-round-driver": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-headless": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-home-paths": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-jobs-local": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-launch-environment": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-mcp-client": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-official-bundles": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-persona": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-plan-mode": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-pwsh-local": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-pwsh-sandbox": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-schedule": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-sdk-app": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-sdk-minimal": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-session-persistence-sqlite": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-session-projection": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-session-reference": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-skill": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-skill-filesystem": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-skill-office": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-tool-workspace-dependencies": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-terminal": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-terminal-bash": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-time-context": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-tmux-context": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-token-meter": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-tool-ask-user": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-tool-bash": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-tool-bash-persistent": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-tool-cordis": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-tool-present": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-tool-fs": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-tool-fs-search": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-tool-goal": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-tool-jobs": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-tool-pwsh": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-tool-pwsh-persistent": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-tool-schedule": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-tool-skill": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-tool-str-replace-editor": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-tool-subagent": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-tool-subagent-control": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-tool-todo": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-tool-web": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-tool-workflow": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-web-app": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-workflow-ptc": "0.2.3-alpha.2",
+  "@deepseek-ai/schemastery": "3.20.0-alpha.1",
+  "@deepseek-ai/dsh-http-proxy": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-mcp-resources": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-plugin-manager": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-atomic-write": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-agent-preset": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-experimental-voice-input-bundle": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-experimental-auto-review": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-experimental-cot-translation-bundle": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-experimental-badge-skill-bundle": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-experimental-ralph-bundle": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-experimental-session-titles-bundle": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-experimental-terminal-bundle": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-experimental-liveshare": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-experimental-session-search": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-experimental-tool-worktree": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-cua-bundle": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-cua-mcp": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-timeline": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-experimental-plugin-market-bundle": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-experimental-forge-bundle": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-deepseek-chat-import": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-fs": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-host-webserver": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-llm": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-llm-pi-ai": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-scope": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-session": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-session-persistence": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-settings": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-typert-protocol": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-util-crypto": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-util-values": "0.2.3-alpha.2",
+  // Not on the DSH manifest, but imported by community model/provider plugins
+  // that declare a wide `>=0.1.7-rc.1` peer range. Pin it to the same baseline.
+  "@deepseek-ai/dsh-credentials": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-error": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-authorization": "0.2.3-alpha.2",
+  // Armory declares a wide `>=0.1.5-rc.1` peer on dsh-tools; without an
+  // explicit pin pnpm resolves a drifting copy into its virtual store.
+  "@deepseek-ai/dsh-tools": "0.2.3-alpha.2"
+  } as const;
+
+
+export const DEFAULT_FREE_MODEL_BUNDLE = {
+  name: "@ebony-vinyl/dsh-our-free-model",
+  version: "2.9.2",
+  runtimeVersion: "0.2.3-alpha.2",
+  timeoutMs: 600_000,
+} as const;
+
+export const DEFAULT_FREE_SEARCH_BUNDLE = {
+  name: "dsh-free-search",
+  version: "0.9.88",
+  runtimeVersion: "0.2.3-alpha.2",
+  timeoutMs: 600_000,
+} as const;
+
+export const RESIDENT_BUNDLES = [
+  DEFAULT_FREE_MODEL_BUNDLE,
+  DEFAULT_FREE_SEARCH_BUNDLE,
+  {
+    name: "dsh-connect-workbuddy",
+    version: "5.35.2",
+    runtimeVersion: "0.2.3-alpha.2",
+    timeoutMs: 600_000,
+  },
+  {
+    // Armory owns the expert/skill/connector boards. Pin it so a profile
+    // refresh cannot drift to an unverified board implementation.
+    name: "dsh-armory",
+    version: "2.5.19",
+    runtimeVersion: "0.2.3-alpha.2",
+    timeoutMs: 600_000,
+  },
+] as const;
+
+const WORKBUDDY_ENTRY_ID = "dsh-connect-workbuddy";
+
+/**
+ * Internal upgrade guard for bundles CoreAgent installs itself. These are not
+ * a user-facing product surface: the Host writes the exact versions and the
+ * DSH baseline it verified to an owner-only manifest so a later harness
+ * upgrade can detect drift before resident code is loaded.
+ */
+export const CORE_AGENT_DSH_BASELINE = "0.2.3-alpha.2" as const;
+
+const PROFILE_NAME = CORE_AGENT_PROFILE_NAME;
+const SAFE_PROFILE_NAME = "coreagent-safe";
+const BUNDLE_NAME = "@coreagent/runtime-bundle";
+const BRIDGE_BUNDLE_NAME = "@agents-anywhere/dsh-bridge-next";
+const BRIDGE_BUNDLE_SOURCE = "plugins/dsh-bridge-next";
+const BASE_BUNDLE = "@deepseek-ai/dsh-base";
+const WEB_BUNDLE = "@deepseek-ai/dsh-web-app";
+export const OFFICIAL_PLUGIN_MARKET_BUNDLE =
+  "@deepseek-ai/dsh-experimental-plugin-market-bundle";
+const READY_PATTERN = /dsh web:\s+(http:\/\/127\.0\.0\.1:(\d+)\/\?token=[A-Za-z0-9_-]{32,})/;
+const MAX_LOG_LINES = 160;
+
+export interface RuntimeSupervisorOptions {
+  appRoot: string;
+  paths: CoreAgentPaths;
+  workspace: string;
+  allowUnverifiedDsh?: boolean;
+}
+
+export interface RuntimeStartOptions {
+  safeMode?: boolean;
+}
+
+interface LaunchCommand {
+  binary: string;
+  binaryPath: string;
+  args: string[];
+  cwd: string;
+  env: NodeJS.ProcessEnv;
+}
+
+interface HeartbeatFile {
+  bundle: string;
+  pid: number;
+  createdAt: string;
+  version: string;
+}
+
+interface CompatibilityManifest {
+  manifestVersion: number;
+  dshVersion: string;
+  cordisVersion: string;
+  cordisPlugins: Record<string, string>;
+  nodeVersion: string;
+  electronMajor: number;
+  bundles: string[];
+  extensionBundle: {
+    name: string;
+    files: Record<string, string>;
+  };
+  patchTargets: string[];
+  slots: string[];
+  residentBundles?: Array<{
+    name: string;
+    version: string;
+    dshVersion: string;
+  }>;
+  remoteContracts: Array<{
+    service: string;
+    package: string;
+    file: string;
+    marker: string;
+  }>;
+  onboarding: {
+    namespace: string;
+    field: string;
+    version: string;
+  };
+  testedAt: string;
+}
+
+export interface CompatibilityAssessment {
+  compatibility: RuntimeCompatibility;
+  failures: string[];
+  onboardingVerified: boolean;
+}
+
+export interface DshRuntimeReady {
+  baseUrl: string;
+  authenticatedUrl: string;
+  port: number;
+}
+
+function readJson<T>(path: string): T {
+  return JSON.parse(readFileSync(path, "utf8")) as T;
+}
+
+function isMap(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Older CoreAgent builds wrote this row in addition to the row that
+ * dsh-connect-workbuddy already ships in its package patch. DSH mounts both
+ * package patches and the profile patch into one Loader tree, so the second
+ * row is a duplicate id and prevents the settings section from activating.
+ * Remove only the automatically generated shape; user-authored config stays.
+ */
+function removeLegacyDuplicateWorkBuddyEntry(patchPath: string): boolean {
+  if (!existsSync(patchPath)) return false;
+  const text = readFileSync(patchPath, "utf8");
+  const document = parseDocument(text, { prettyErrors: true });
+  if (document.errors.length > 0) return false;
+  const root = document.toJS() ?? [];
+  if (!Array.isArray(root)) return false;
+  let changed = false;
+  for (let index = root.length - 1; index >= 0; index -= 1) {
+    const entry = root[index];
+    if (
+      isMap(entry) &&
+      entry.id === WORKBUDDY_ENTRY_ID &&
+      entry.name === WORKBUDDY_ENTRY_ID &&
+      entry.config === undefined &&
+      entry.disabled === undefined
+    ) {
+      document.deleteIn([index]);
+      changed = true;
+    }
+  }
+  if (changed) {
+    writeFileSync(patchPath, document.toString(), { mode: 0o600 });
+  }
+  return changed;
+}
+
+function requireCompatibilityField(
+  manifest: Partial<CompatibilityManifest>,
+  field: keyof CompatibilityManifest,
+): void {
+  if (manifest[field] === undefined || manifest[field] === null) {
+    throw new Error(`CoreAgent compatibility manifest is missing "${field}"`);
+  }
+}
+
+export function loadCompatibilityManifest(appRoot: string): CompatibilityManifest {
+  const path = join(appRoot, "compatibility", "manifest.json");
+  if (!existsSync(path)) {
+    throw new Error(`CoreAgent compatibility manifest is missing: ${path}`);
+  }
+  const manifest = readJson<Partial<CompatibilityManifest>>(path);
+  for (const field of [
+    "manifestVersion",
+    "dshVersion",
+    "cordisVersion",
+    "cordisPlugins",
+    "nodeVersion",
+    "electronMajor",
+    "bundles",
+    "extensionBundle",
+    "patchTargets",
+    "slots",
+    "remoteContracts",
+    "onboarding",
+    "testedAt",
+  ] as const) {
+    requireCompatibilityField(manifest, field);
+  }
+  const extensionBundle = manifest.extensionBundle;
+  if (
+    !Array.isArray(manifest.bundles) ||
+    !isMap(manifest.cordisPlugins) ||
+    Object.entries(manifest.cordisPlugins).length === 0 ||
+    Object.entries(manifest.cordisPlugins).some(
+      ([packageName, version]) =>
+        !packageName.startsWith("@deepseek-ai/cordis-plugin-") ||
+        typeof version !== "string" ||
+        version.trim() === "",
+    ) ||
+    !isMap(extensionBundle) ||
+    typeof extensionBundle.name !== "string" ||
+    !isMap(extensionBundle.files) ||
+    Object.keys(extensionBundle.files).length === 0 ||
+    Object.entries(extensionBundle.files).some(
+      ([path, digest]) =>
+        path.trim() === "" ||
+        path.startsWith("/") ||
+        path.split(/[\\/]/).includes("..") ||
+        typeof digest !== "string" ||
+        !/^[a-f0-9]{64}$/i.test(digest),
+    ) ||
+    !Array.isArray(manifest.patchTargets) ||
+    !Array.isArray(manifest.slots) ||
+    !Array.isArray(manifest.remoteContracts) ||
+    manifest.remoteContracts.some(
+      (contract) =>
+        !isMap(contract) ||
+        typeof contract.service !== "string" ||
+        contract.service.trim() === "" ||
+        typeof contract.package !== "string" ||
+        contract.package.trim() === "" ||
+        typeof contract.file !== "string" ||
+        contract.file.trim() === "" ||
+        contract.file.startsWith("/") ||
+        contract.file.split(/[\\/]/).includes("..") ||
+        typeof contract.marker !== "string" ||
+        contract.marker.trim() === "",
+    ) ||
+    !isMap(manifest.onboarding) ||
+    typeof manifest.onboarding.namespace !== "string" ||
+    typeof manifest.onboarding.field !== "string" ||
+    typeof manifest.onboarding.version !== "string"
+  ) {
+    throw new Error("CoreAgent compatibility manifest has an invalid contract shape");
+  }
+  return manifest as CompatibilityManifest;
+}
+
+export function verifyExtensionBundleIntegrity(
+  appRoot: string,
+  contract: CompatibilityManifest["extensionBundle"],
+): string[] {
+  const bundleRoot = resolve(appRoot, "plugins", "coreagent-runtime");
+  const failures: string[] = [];
+  if (contract.name !== BUNDLE_NAME) {
+    failures.push(
+      `extension bundle contract expected ${BUNDLE_NAME}, got ${contract.name}`,
+    );
+  }
+
+  for (const [relativePath, expectedDigest] of Object.entries(contract.files).sort(
+    ([left], [right]) => left.localeCompare(right),
+  )) {
+    const target = resolve(bundleRoot, relativePath);
+    const pathFromBundle = relative(bundleRoot, target);
+    if (
+      pathFromBundle === "" ||
+      pathFromBundle.startsWith("..") ||
+      resolve(bundleRoot, pathFromBundle) !== target
+    ) {
+      failures.push(`extension bundle contains an unsafe path: ${relativePath}`);
+      continue;
+    }
+    try {
+      const stat = lstatSync(target);
+      if (!stat.isFile() || stat.isSymbolicLink()) {
+        failures.push(`extension bundle entry is not a regular file: ${relativePath}`);
+        continue;
+      }
+      const actualDigest = createHash("sha256")
+        .update(readFileSync(target))
+        .digest("hex");
+      if (actualDigest !== expectedDigest.toLowerCase()) {
+        failures.push(
+          `extension bundle digest mismatch: ${relativePath} (expected ${expectedDigest}, got ${actualDigest})`,
+        );
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        failures.push(`extension bundle file is missing: ${relativePath}`);
+        continue;
+      }
+      failures.push(
+        `extension bundle file could not be verified: ${relativePath}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+  return failures;
+}
+
+function verifyRuntimeVersions(
+  appRoot: string,
+  manifest: CompatibilityManifest,
+): string[] {
+  const failures: string[] = [];
+  const dshPackageJson = createRequire(import.meta.url).resolve(
+    "@deepseek-ai/dsh/package.json",
+  );
+  try {
+    const cordisPackageJson = resolvePackageJson(
+      "@deepseek-ai/cordis",
+      dshPackageJson,
+    );
+    const cordisVersion = packageVersion(cordisPackageJson);
+    if (cordisVersion !== manifest.cordisVersion) {
+      failures.push(
+        `Cordis: expected ${manifest.cordisVersion}, got ${cordisVersion}`,
+      );
+    }
+
+    const appBootPackageJson = resolvePackageJson(
+      "@deepseek-ai/dsh-app-boot",
+      dshPackageJson,
+    );
+    const loaderPackageJson = resolvePackageJson(
+      "@deepseek-ai/cordis-plugin-loader",
+      appBootPackageJson,
+    );
+    const runtimeCordisPackageJson = resolvePackageJson(
+      "@deepseek-ai/cordis",
+      loaderPackageJson,
+    );
+    if (
+      realpathSync(runtimeCordisPackageJson) !==
+      realpathSync(cordisPackageJson)
+    ) {
+      failures.push(
+        "Cordis runtime graph is split between DSH and cordis-plugin-loader",
+      );
+    }
+
+    for (const [packageName, expectedVersion] of Object.entries(
+      manifest.cordisPlugins,
+    ).sort(([left], [right]) => left.localeCompare(right))) {
+      const packageJson = resolvePackageJson(packageName, appBootPackageJson);
+      const actualVersion = packageVersion(packageJson);
+      if (actualVersion !== expectedVersion) {
+        failures.push(
+          `${packageName}: expected ${expectedVersion}, got ${actualVersion}`,
+        );
+      }
+    }
+  } catch (error) {
+    failures.push(
+      `Cordis version could not be verified: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  try {
+    const runtimeNode = resolveRuntimeNode(appRoot);
+    const nodeVersion = execFileSync(runtimeNode.binary, ["--version"], {
+      encoding: "utf8",
+      timeout: 5_000,
+      env: runtimeNode.runAsNode
+        ? { ...process.env, ELECTRON_RUN_AS_NODE: "1" }
+        : process.env,
+    })
+      .trim()
+      .replace(/^v/, "");
+    if (nodeVersion !== manifest.nodeVersion) {
+      failures.push(
+        `Runtime Node: expected ${manifest.nodeVersion}, got ${nodeVersion}`,
+      );
+    }
+  } catch (error) {
+    failures.push(
+      `Runtime Node version could not be verified: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+
+  const electronVersion = process.versions.electron;
+  if (electronVersion !== undefined) {
+    const electronMajor = Number(electronVersion.split(".")[0]);
+    if (electronMajor !== manifest.electronMajor) {
+      failures.push(
+        `Electron: expected major ${manifest.electronMajor}, got ${electronVersion}`,
+      );
+    }
+  }
+  return failures;
+}
+
+function resolvePackageJson(packageName: string, dshPackageJson: string): string {
+  const fromDsh = createRequire(dshPackageJson);
+  return fromDsh.resolve(`${packageName}/package.json`);
+}
+
+function packageVersion(packageJson: string): string {
+  const manifest = readJson<{ version?: string }>(packageJson);
+  if (typeof manifest.version !== "string" || manifest.version.length === 0) {
+    throw new Error(`Package version is missing: ${packageJson}`);
+  }
+  return manifest.version;
+}
+
+function packageClient(packageJson: string): string {
+  return join(dirname(packageJson), "lib", "client.js");
+}
+
+export function assessDshCompatibility(
+  appRoot: string,
+  allowUnverified = false,
+): CompatibilityAssessment {
+  const manifest = loadCompatibilityManifest(appRoot);
+  const requireFromHere = createRequire(import.meta.url);
+  const dshPackageJson = requireFromHere.resolve("@deepseek-ai/dsh/package.json");
+  const failures: string[] = [];
+  const extensionIntegrityFailures: string[] = [];
+  const checkedContracts = [
+    "dsh-version",
+    "cordis-version",
+    "cordis-plugin-versions",
+    "node-version",
+    "electron-major",
+    "bundle-order",
+    "web-bundle-version",
+    "patch-targets",
+    "client-slots",
+    "remote-contracts",
+    "onboarding-contract",
+    "coreagent-bundle-engine",
+    "extension-bundle-integrity",
+  ];
+
+  const expectVersion = (label: string, packageJson: string, expected: string): void => {
+    const actual = packageVersion(packageJson);
+    if (actual !== expected) {
+      failures.push(`${label}: expected ${expected}, got ${actual}`);
+    }
+  };
+
+  expectVersion("DSH", dshPackageJson, manifest.dshVersion);
+  failures.push(...verifyRuntimeVersions(appRoot, manifest));
+
+  const expectedBundles = [
+    BASE_BUNDLE,
+    WEB_BUNDLE,
+    OFFICIAL_PLUGIN_MARKET_BUNDLE,
+    BUNDLE_NAME,
+  ];
+  if (
+    manifest.bundles.length !== expectedBundles.length ||
+    manifest.bundles.some((bundle, index) => bundle !== expectedBundles[index])
+  ) {
+    failures.push(
+      `bundle order: expected ${expectedBundles.join(" -> ")}, got ${manifest.bundles.join(" -> ")}`,
+    );
+  }
+
+  const webPackageJson = resolvePackageJson("@deepseek-ai/dsh-web-app", dshPackageJson);
+  expectVersion("dsh-web-app", webPackageJson, manifest.dshVersion);
+
+  const webPatch = readFileSync(join(dirname(webPackageJson), "cordis.patch.yml"), "utf8");
+  for (const target of manifest.patchTargets) {
+    if (!webPatch.includes(`id: ${target}`)) {
+      failures.push(`patch target is missing from dsh-web-app: ${target}`);
+    }
+  }
+
+  const sidebarPackageJson = resolvePackageJson(
+    "@deepseek-ai/dsh-client-ui-sidebar",
+    dshPackageJson,
+  );
+  const conversationPackageJson = resolvePackageJson(
+    "@deepseek-ai/dsh-client-ui-conversation",
+    dshPackageJson,
+  );
+  const layoutPackageJson = resolvePackageJson(
+    "@deepseek-ai/dsh-client-ui-layout",
+    dshPackageJson,
+  );
+  const settingsPackageJson = resolvePackageJson(
+    "@deepseek-ai/dsh-client-ui-settings",
+    dshPackageJson,
+  );
+  const modelSelectionPackageJson = resolvePackageJson(
+    "@deepseek-ai/dsh-client-ui-model-selection",
+    dshPackageJson,
+  );
+  const sidebarClient = readFileSync(packageClient(sidebarPackageJson), "utf8");
+  const conversationClient = readFileSync(packageClient(conversationPackageJson), "utf8");
+  const modelSelectionClient = readFileSync(packageClient(modelSelectionPackageJson), "utf8");
+  const layoutClient = readFileSync(packageClient(layoutPackageJson), "utf8");
+  const settingsSlotContract = readFileSync(
+    join(
+      dirname(settingsPackageJson),
+      "lib",
+      "types",
+      "client",
+      "contract",
+      "slots.d.ts",
+    ),
+    "utf8",
+  );
+  for (const slot of manifest.slots) {
+    const source = slot === "main" || slot === "shell.overlay"
+      ? layoutClient
+      : slot.startsWith("conversation.input.model")
+        ? modelSelectionClient
+        : slot.startsWith("conversation.")
+          ? conversationClient
+          : slot.startsWith("settings.")
+            ? settingsSlotContract
+            : sidebarClient;
+    if (!source.includes(slot)) {
+      failures.push(`client slot is missing upstream: ${slot}`);
+    }
+  }
+
+  for (const bundle of manifest.residentBundles ?? []) {
+    if (
+      typeof bundle.name !== "string" ||
+      bundle.name.trim() === "" ||
+      typeof bundle.version !== "string" ||
+      bundle.version.trim() === "" ||
+      bundle.dshVersion !== manifest.dshVersion
+    ) {
+      failures.push(
+        `resident bundle baseline is invalid: ${String(bundle.name ?? "unknown")}`,
+      );
+    }
+  }
+
+  for (const contract of manifest.remoteContracts) {
+    const packageJson = resolvePackageJson(contract.package, dshPackageJson);
+    expectVersion(contract.package, packageJson, manifest.dshVersion);
+    const source = readFileSync(join(dirname(packageJson), contract.file), "utf8");
+    if (!source.includes(contract.marker)) {
+      failures.push(
+        `remote contract is missing upstream: ${contract.service} (${contract.marker})`,
+      );
+    }
+  }
+
+  const settingsModelsPackageJson = resolvePackageJson(
+    "@deepseek-ai/dsh-client-ui-settings-models",
+    dshPackageJson,
+  );
+  const settingsModelsClient = readFileSync(packageClient(settingsModelsPackageJson), "utf8");
+  const onboardingVersionPattern = new RegExp(
+    "WELCOME_NOTICE_VERSION\\s*=\\s*[\"'`]" +
+      escapeRegExp(manifest.onboarding.version) +
+      "[\"'`]",
+  );
+  let onboardingVerified = false;
+  if (
+    !settingsModelsClient.includes(manifest.onboarding.namespace) ||
+    !settingsModelsClient.includes(manifest.onboarding.field) ||
+    !onboardingVersionPattern.test(settingsModelsClient)
+  ) {
+    failures.push("onboarding acknowledgement contract changed upstream");
+  } else {
+    onboardingVerified = true;
+  }
+
+  const coreBundlePackageJson = join(
+    appRoot,
+    "plugins",
+    "coreagent-runtime",
+    "package.json",
+  );
+  const coreBundle = readJson<{ engines?: { dsh?: string } }>(coreBundlePackageJson);
+  if (coreBundle.engines?.dsh !== manifest.dshVersion) {
+    failures.push(
+      `CoreAgent runtime bundle requires DSH ${String(coreBundle.engines?.dsh)}, manifest pins ${manifest.dshVersion}`,
+    );
+  }
+  extensionIntegrityFailures.push(
+    ...verifyExtensionBundleIntegrity(appRoot, manifest.extensionBundle),
+  );
+  failures.push(...extensionIntegrityFailures);
+
+  return {
+    compatibility: {
+      status:
+        extensionIntegrityFailures.length > 0
+          ? "incompatible"
+          : failures.length === 0
+          ? "verified"
+          : allowUnverified
+            ? "unverified-override"
+            : "incompatible",
+      manifestVersion: manifest.manifestVersion,
+      dshVersion: manifest.dshVersion,
+      checkedContracts,
+      failures,
+    },
+    failures,
+    onboardingVerified,
+  };
+}
+
+export function compatibilityFailureMessage(failures: string[]): string {
+  return [
+    "DSH 升级兼容性检查未通过。正常模式已停止，避免加载未验证的扩展契约。",
+    ...failures.map((failure) => `- ${failure}`),
+    "可使用安全模式仅加载官方 base 与 web Bundle；开发环境也可通过 CORECONA_ALLOW_UNVERIFIED_DSH=1 临时绕过。",
+  ].join("\n");
+}
+
+export function verifyDshCompatibility(
+  appRoot: string,
+  allowUnverified = false,
+): RuntimeCompatibility {
+  const assessment = assessDshCompatibility(appRoot, allowUnverified);
+  if (assessment.compatibility.status === "incompatible") {
+    throw new Error(compatibilityFailureMessage(assessment.failures));
+  }
+  return assessment.compatibility;
+}
+
+export function parseDshRuntimeReady(line: string): DshRuntimeReady | null {
+  const match = line.match(READY_PATTERN);
+  if (match === null) return null;
+  const authenticatedUrl = match[1];
+  if (authenticatedUrl === undefined) return null;
+  const url = new URL(authenticatedUrl);
+  const token = url.searchParams.get("token");
+  if (
+    url.protocol !== "http:" ||
+    url.hostname !== "127.0.0.1" ||
+    url.pathname !== "/" ||
+    token === null ||
+    !/^[A-Za-z0-9_-]{32,}$/.test(token)
+  ) {
+    return null;
+  }
+  return {
+    baseUrl: url.origin,
+    authenticatedUrl,
+    port: Number(url.port),
+  };
+}
+
+export function redactRuntimeText(input: string): string {
+  return input
+    .replace(/([?&]token=)[^&\s]+/gi, "$1[REDACTED]")
+    .replace(/(authorization:\s*bearer\s+)[^\s]+/gi, "$1[REDACTED]")
+    .replace(
+      /\b([A-Z0-9_]*(?:API_KEY|SECRET|TOKEN|PASSWORD)[A-Z0-9_]*)\s*[:=]\s*([^\s,;]+)/gi,
+      "$1=[REDACTED]",
+    );
+}
+
+export function resolveLocalDshEntry(anchor = process.cwd()): string {
+  const require = createRequire(import.meta.url);
+  const packageJson = require.resolve("@deepseek-ai/dsh/package.json");
+  // require.resolve yields physical paths; the anchor may traverse symlinks
+  // (/tmp -> /private/tmp), so normalize both sides before the containment check.
+  const anchorReal = existsSync(anchor) ? realpathSync(anchor) : resolve(anchor);
+  if (relative(anchorReal, packageJson).startsWith("..")) {
+    throw new Error(`Resolved DSH outside the CoreAgent installation: ${packageJson}`);
+  }
+  return join(dirname(packageJson), "lib", "bin.js");
+}
+
+export function resolveLocalNodeBinary(anchor = process.cwd()): string {
+  const candidates = [
+    process.env.CORECONA_NODE_BINARY,
+    join(anchor, "vendor", "node", "bin", "node"),
+    join(anchor, "vendor", "node", "bin", "node.exe"),
+    join(anchor, "vendor", "node", "node.exe"),
+  ].filter((value): value is string => Boolean(value));
+  for (const binary of candidates) {
+    if (existsSync(binary)) return resolve(binary);
+  }
+  if (process.versions.electron === undefined) return process.execPath;
+  throw new Error(
+    "CoreAgent could not resolve vendor/node/bin/node; run `pnpm setup:node`",
+  );
+}
+
+/** Packaged asar app root ends with `.asar`; dev and dir builds do not. */
+export function isAsarAppRoot(appRoot: string): boolean {
+  return appRoot.endsWith(".asar");
+}
+
+/**
+ * Real on-disk root for files that standalone children (pnpm, the profile
+ * symlinks) must read. asar contents are virtual to anything but Electron, so
+ * unpacked trees live beside the archive at `<app>.asar.unpacked`.
+ */
+export function unpackedAppRoot(appRoot: string): string {
+  return isAsarAppRoot(appRoot) ? `${appRoot}.unpacked` : appRoot;
+}
+
+/**
+ * Remove a file or directory tree without Node's recursive `rm`.
+ *
+ * On Windows, `rmSync(path, { recursive: true })` is unsafe for the profile
+ * tree: it follows directory junctions into their targets, so deleting a
+ * profile link such as `node_modules/@coreagent/runtime-bundle` (a junction
+ * into the packaged `app.asar.unpacked/plugins/coreagent-runtime`) wipes the
+ * real bundle payload — the next launch then fails with ENOENT on its
+ * package.json. Recursive `rm` also silently no-ops on paths containing
+ * non-ASCII characters (e.g. `C:\Users\数据项素\…`), reporting a removal it
+ * never made. Hand-walk instead: `unlink` files and links (a junction reports
+ * as a symlink and is detached, never followed), `rmdir` real directories on
+ * the way out. Single-entry calls are unaffected by either bug. Mirrors DSH
+ * NEXT `profile/remove-tree`.
+ */
+export function removeTreeSync(path: string): void {
+  let entry;
+  try {
+    entry = lstatSync(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+  if (!entry.isDirectory() || entry.isSymbolicLink()) {
+    try {
+      unlinkSync(path);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      // Some Windows builds refuse unlink on a junction; rmdir detaches the
+      // reparse point itself without touching the target.
+      if (process.platform === "win32" && (code === "EPERM" || code === "EISDIR")) {
+        rmdirSync(path);
+      } else {
+        throw error;
+      }
+    }
+    return;
+  }
+  for (const name of readdirSync(path)) {
+    removeTreeSync(join(path, name));
+  }
+  rmdirSync(path);
+}
+
+/**
+ * Electron binary that runs Node work (the DSH Host) with ELECTRON_RUN_AS_NODE=1.
+ * macOS uses the Helper so the child carries no Dock or single-instance
+ * behaviour; other platforms use the main executable. Mirrors DSH NEXT.
+ */
+export function resolveElectronNodeBinary(
+  execPath = process.execPath,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  if (platform !== "darwin") return execPath;
+  const name = basename(execPath);
+  // Already the Node-mode helper (a child re-deriving the binary): deriving
+  // again would invent a nonexistent "Helper Helper.app".
+  if (name.endsWith(" Helper")) return execPath;
+  const contents = dirname(dirname(execPath));
+  return join(
+    contents,
+    "Frameworks",
+    `${name} Helper.app`,
+    "Contents",
+    "MacOS",
+    `${name} Helper`,
+  );
+}
+
+/**
+ * DSH requires Node 24 (engines `^24.22.3`). A standalone vendor/node cannot
+ * read app.asar, so in the packaged asar app the Host runs as Electron-as-node
+ * (Electron 44 ships Node 24). Dev and non-asar builds keep vendor/node so the
+ * existing launch contract is unchanged.
+ */
+export function resolveRuntimeNode(appRoot: string): {
+  binary: string;
+  runAsNode: boolean;
+} {
+  if (isAsarAppRoot(appRoot) && process.versions.electron !== undefined) {
+    return { binary: resolveElectronNodeBinary(), runAsNode: true };
+  }
+  return { binary: resolveLocalNodeBinary(appRoot), runAsNode: false };
+}
+
+export function prepareCoreAgentSettings(
+  paths: CoreAgentPaths,
+  onboarding: CompatibilityManifest["onboarding"],
+): string {
+  mkdirSync(paths.root, { recursive: true, mode: 0o700 });
+  const settingsPath = join(paths.root, "settings.yaml");
+  const existingText = existsSync(settingsPath)
+    ? readFileSync(settingsPath, "utf8")
+    : "";
+  const document = existingText.trim().length === 0
+    ? new Document({})
+    : parseDocument(existingText, { prettyErrors: true });
+  if (document.errors.length > 0) {
+    const detail = document.errors.map((error) => error.message).join("; ");
+    throw new Error(`Refusing to modify invalid settings.yaml: ${detail}`);
+  }
+  const root = document.toJS() ?? {};
+  if (!isMap(root)) {
+    throw new Error("Refusing to modify settings.yaml because its root is not a map");
+  }
+  const currentLocale = root.locale;
+  if (currentLocale !== undefined && !isMap(currentLocale)) {
+    throw new Error(
+      "Refusing to modify settings.yaml because locale is not a map",
+    );
+  }
+  const currentLocalePreference = currentLocale?.preference;
+  if (
+    currentLocalePreference !== undefined &&
+    typeof currentLocalePreference !== "string"
+  ) {
+    throw new Error(
+      "Refusing to modify settings.yaml because locale.preference is not a string",
+    );
+  }
+  const currentSection = root[onboarding.namespace];
+  if (currentSection !== undefined && !isMap(currentSection)) {
+    throw new Error(
+      `Refusing to modify settings.yaml because ${onboarding.namespace} is not a map`,
+    );
+  }
+  let changed = false;
+  if (currentLocalePreference === undefined) {
+    document.setIn(["locale", "preference"], "zh");
+    changed = true;
+  }
+  if (currentSection?.[onboarding.field] !== onboarding.version) {
+    document.setIn(
+      [onboarding.namespace, onboarding.field],
+      onboarding.version,
+    );
+    changed = true;
+  }
+  if (!changed) {
+    chmodSync(settingsPath, 0o600);
+    return settingsPath;
+  }
+
+  const rendered = document.toString();
+  writeFileSync(
+    settingsPath,
+    rendered.endsWith("\n") ? rendered : `${rendered}\n`,
+    { mode: 0o600 },
+  );
+  chmodSync(settingsPath, 0o600);
+  return settingsPath;
+}
+
+function findPatchEntry(
+  entries: readonly unknown[],
+  id: string,
+): { index: number; value: Record<string, unknown> } | undefined {
+  let found: { index: number; value: Record<string, unknown> } | undefined;
+  entries.forEach((entry, index) => {
+    if (!isMap(entry) || entry.id !== id) return;
+    if (found !== undefined) {
+      throw new Error(`Refusing to modify cordis.patch.yml because entry "${id}" is duplicated`);
+    }
+    found = { index, value: entry };
+  });
+  return found;
+}
+
+export function prepareCoreAgentProfileSettings(
+  paths: CoreAgentPaths,
+  profileName: string,
+  onboarding: CompatibilityManifest["onboarding"],
+): string {
+  const profileDir = join(paths.profiles, profileName);
+  mkdirSync(profileDir, { recursive: true, mode: 0o700 });
+  const patchPath = join(profileDir, "cordis.patch.yml");
+  const existingText = existsSync(patchPath)
+    ? readFileSync(patchPath, "utf8")
+    : "";
+  const document = existingText.trim().length === 0
+    ? new Document([])
+    : parseDocument(existingText, { prettyErrors: true });
+  if (document.errors.length > 0) {
+    const detail = document.errors.map((error) => error.message).join("; ");
+    throw new Error(`Refusing to modify invalid cordis.patch.yml: ${detail}`);
+  }
+  const root = document.toJS() ?? [];
+  if (!Array.isArray(root)) {
+    throw new Error(
+      "Refusing to modify cordis.patch.yml because its root is not a sequence",
+    );
+  }
+
+  const locale = findPatchEntry(root, "locale");
+  const localeConfig = locale?.value.config;
+  if (localeConfig !== undefined && !isMap(localeConfig)) {
+    throw new Error(
+      'Refusing to modify cordis.patch.yml because entry "locale" config is not a map',
+    );
+  }
+  const localePreference = localeConfig?.preference;
+  if (localePreference !== undefined && typeof localePreference !== "string") {
+    throw new Error(
+      "Refusing to modify cordis.patch.yml because locale.preference is not a string",
+    );
+  }
+
+  const onboardingEntry = findPatchEntry(root, onboarding.namespace);
+  const onboardingConfig = onboardingEntry?.value.config;
+  if (onboardingConfig !== undefined && !isMap(onboardingConfig)) {
+    throw new Error(
+      `Refusing to modify cordis.patch.yml because entry "${onboarding.namespace}" config is not a map`,
+    );
+  }
+
+  const disabledEntries = ["ui-settings-account", "ui-account-notifications"];
+  const disabledRows = disabledEntries.map((id) => {
+    const entry = findPatchEntry(root, id);
+    if (
+      entry?.value.disabled !== undefined &&
+      typeof entry.value.disabled !== "boolean"
+    ) {
+      throw new Error(
+        `Refusing to modify cordis.patch.yml because entry "${id}" disabled is not a boolean`,
+      );
+    }
+    return { id, entry };
+  });
+
+  const modelsEntry = findPatchEntry(root, "ui-settings-models");
+  const modelsConfig = modelsEntry?.value.config;
+  if (modelsConfig !== undefined && !isMap(modelsConfig)) {
+    throw new Error(
+      'Refusing to modify cordis.patch.yml because entry "ui-settings-models" config is not a map',
+    );
+  }
+  if (
+    modelsConfig?.credentialOnboarding !== undefined &&
+    typeof modelsConfig.credentialOnboarding !== "boolean"
+  ) {
+    throw new Error(
+      'Refusing to modify cordis.patch.yml because ui-settings-models.config.credentialOnboarding is not a boolean',
+    );
+  }
+
+  // The same legacy cleanup must run for profiles created by `prepareCoreAgentProfileSettings`
+  // directly (tests and older startup paths), not only after manifest preparation.
+  let changed = false;
+  // dsh-connect-workbuddy is selected through `dsh.profile.bundles`, and its
+  // own package patch already inserts its Loader row. An extra row here is a
+  // duplicate id, which makes DSH report "entry did not activate" and leaves
+  // the WorkBuddy settings section unavailable. Remove only the shape this
+  // app used to write automatically; a user-configured row is preserved.
+  for (let index = root.length - 1; index >= 0; index -= 1) {
+    const entry = root[index];
+    if (
+      isMap(entry) &&
+      entry.id === WORKBUDDY_ENTRY_ID &&
+      entry.name === WORKBUDDY_ENTRY_ID &&
+      entry.config === undefined &&
+      entry.disabled === undefined
+    ) {
+      document.deleteIn([index]);
+      changed = true;
+    }
+  }
+
+  if (locale === undefined) {
+    document.add({ id: "locale", config: { preference: "zh" } });
+    changed = true;
+  } else if (localePreference === undefined) {
+    document.setIn([locale.index, "config", "preference"], "zh");
+    changed = true;
+  }
+  if (onboardingConfig?.[onboarding.field] !== onboarding.version) {
+    if (onboardingEntry === undefined) {
+      document.add({
+        id: onboarding.namespace,
+        config: { [onboarding.field]: onboarding.version },
+      });
+    } else {
+      document.setIn(
+        [onboardingEntry.index, "config", onboarding.field],
+        onboarding.version,
+      );
+    }
+    changed = true;
+  }
+  for (const { id, entry } of disabledRows) {
+    if (entry === undefined) {
+      document.add({ id, disabled: true });
+      changed = true;
+    } else if (entry.value.disabled !== true) {
+      document.setIn([entry.index, "disabled"], true);
+      changed = true;
+    }
+  }
+  if (modelsConfig?.credentialOnboarding !== false) {
+    if (modelsEntry === undefined) {
+      document.add({
+        id: "ui-settings-models",
+        config: { credentialOnboarding: false },
+      });
+    } else {
+      document.setIn(
+        [modelsEntry.index, "config", "credentialOnboarding"],
+        false,
+      );
+    }
+    changed = true;
+  }
+
+  if (changed || !existsSync(patchPath)) {
+    const rendered = document.toString();
+    writeFileSync(
+      patchPath,
+      rendered.endsWith("\n") ? rendered : `${rendered}\n`,
+      { mode: 0o600 },
+    );
+  }
+  chmodSync(patchPath, 0o600);
+  return patchPath;
+}
+
+export function buildRuntimeLaunch(
+  options: RuntimeSupervisorOptions,
+  port = 0,
+  profileName = PROFILE_NAME,
+): LaunchCommand {
+  const binaryPath = resolveLocalDshEntry(options.appRoot);
+  const runtimeNode = resolveRuntimeNode(options.appRoot);
+  const nodeBinary = runtimeNode.binary;
+  const env = createIsolatedRuntimeEnvironment(options.paths);
+  if (runtimeNode.runAsNode) {
+    // The Host reads app.asar; only an Electron-as-node child can do that.
+    env.ELECTRON_RUN_AS_NODE = "1";
+  }
+  const pathKey =
+    Object.keys(env).find((key) => key.toLowerCase() === "path") ?? "PATH";
+  // Shell-launched tools (the pnpm wrapper's `env node` shebang, npm shim)
+  // cannot enter app.asar; point PATH at the physical unpacked vendor tree.
+  const vendorRoot = unpackedAppRoot(options.appRoot);
+  const runtimeToolPaths = [
+    dirname(nodeBinary),
+    ...(runtimeNode.runAsNode
+      ? [join(vendorRoot, "vendor", "node", "bin")]
+      : []),
+    join(vendorRoot, "vendor", "pnpm", "bin"),
+  ];
+  env[pathKey] = [
+    ...runtimeToolPaths,
+    env[pathKey],
+  ]
+    .filter((value): value is string => typeof value === "string" && value !== "")
+    .join(delimiter);
+  const args = [
+    binaryPath,
+    "--profile",
+    profileName,
+    "--no-open",
+    "--port",
+    String(port),
+  ];
+  return {
+    binary: nodeBinary,
+    binaryPath,
+    args,
+    cwd: options.workspace,
+    env,
+  };
+}
+
+function writeJson(path: string, value: unknown, mode = 0o600): void {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`, { mode });
+  chmodSync(path, mode);
+}
+
+export function prepareCoreAgentProfile(
+  options: RuntimeSupervisorOptions,
+  safeMode = false,
+): string {
+  const profileName = safeMode ? SAFE_PROFILE_NAME : PROFILE_NAME;
+  const profileDir = join(options.paths.profiles, profileName);
+  // Profile symlinks must target real on-disk dirs: pnpm is a standalone
+  // process and cannot follow a link into app.asar.
+  const bundleSource = join(
+    unpackedAppRoot(options.appRoot),
+    "plugins",
+    "coreagent-runtime",
+  );
+  const bridgeSource = join(
+    unpackedAppRoot(options.appRoot),
+    BRIDGE_BUNDLE_SOURCE,
+  );
+  if (
+    !safeMode &&
+    !existsSync(join(bundleSource, "cordis.patch.yml"))
+  ) {
+    throw new Error(`CoreAgent bundle patch is missing: ${bundleSource}`);
+  }
+  if (
+    !safeMode &&
+    !existsSync(join(bridgeSource, "cordis.patch.yml"))
+  ) {
+    throw new Error(`Remote-control bundle patch is missing: ${bridgeSource}`);
+  }
+  if (!safeMode) {
+    const manifest = loadCompatibilityManifest(options.appRoot);
+    const integrityFailures = verifyExtensionBundleIntegrity(
+      options.appRoot,
+      manifest.extensionBundle,
+    );
+    if (integrityFailures.length > 0) {
+      throw new Error(
+        `CoreAgent extension bundle integrity check failed:\n${integrityFailures.join("\n")}`,
+      );
+    }
+  }
+
+  mkdirSync(profileDir, { recursive: true, mode: 0o700 });
+  const manifestPath = join(profileDir, "package.json");
+  const existing = existsSync(manifestPath)
+    ? readJson<unknown>(manifestPath)
+    : undefined;
+  if (existing !== undefined && !isMap(existing)) {
+    throw new Error(`CoreAgent profile manifest is not an object: ${manifestPath}`);
+  }
+  const manifest: Record<string, unknown> = safeMode
+    ? {}
+    : { ...(existing as Record<string, unknown> | undefined) };
+  manifest.name =
+    typeof manifest.name === "string" && manifest.name.trim() !== ""
+      ? manifest.name
+      : `coreagent-profile-${profileName}`;
+  manifest.private = true;
+
+  const dependencies = safeMode
+    ? {}
+    : {
+        ...(isMap(manifest.dependencies) ? manifest.dependencies : {}),
+        [BUNDLE_NAME]: "file:../../../../plugins/coreagent-runtime",
+      [BRIDGE_BUNDLE_NAME]: "file:../../../../plugins/dsh-bridge-next",
+      };
+  manifest.dependencies = dependencies;
+
+  const dsh = safeMode
+    ? {}
+    : {
+        ...(isMap(manifest.dsh) ? manifest.dsh : {}),
+      };
+  const profile = isMap(dsh.profile) ? { ...dsh.profile } : {};
+  const currentBundles = Array.isArray(profile.bundles)
+    ? profile.bundles.filter(
+        (bundle): bundle is string =>
+          typeof bundle === "string" && bundle.trim() !== "",
+      )
+    : [];
+  const officialMarketInstalled =
+    !safeMode &&
+    isMap(manifest.dependencies) &&
+    typeof manifest.dependencies[OFFICIAL_PLUGIN_MARKET_BUNDLE] === "string";
+  // CoreAgent ships WorkBuddy as a resident extension. If a plugin-manager
+  // rewrite drops it from `dsh.profile.bundles` the settings section silently
+  // disappears, so re-add it whenever the package is still installed.
+  const residentNames = RESIDENT_BUNDLES.map((bundle) => bundle.name);
+  const currentWithResident = [
+    ...currentBundles,
+    ...residentNames.filter(
+      (name) =>
+        !currentBundles.includes(name) &&
+        isMap(manifest.dependencies) &&
+        typeof manifest.dependencies[name] === "string",
+    ),
+  ];
+  const requiredBundles = safeMode
+    ? [BASE_BUNDLE, WEB_BUNDLE]
+    : officialMarketInstalled
+      ? [
+          BASE_BUNDLE,
+          WEB_BUNDLE,
+          OFFICIAL_PLUGIN_MARKET_BUNDLE,
+          BRIDGE_BUNDLE_NAME,
+          BUNDLE_NAME,
+        ]
+      : [BASE_BUNDLE, WEB_BUNDLE, BRIDGE_BUNDLE_NAME, BUNDLE_NAME];
+  profile.bundles = [
+    ...requiredBundles,
+    ...currentWithResident.filter(
+      (bundle, index) =>
+        !requiredBundles.includes(bundle) &&
+        currentWithResident.indexOf(bundle) === index,
+    ),
+  ];
+  dsh.profile = profile;
+  manifest.dsh = dsh;
+  if (!safeMode) {
+    // Community plugins declare wide peer ranges; pnpm would otherwise
+    // auto-install stale DSH internals and break at Runtime import time.
+    const pnpm = isMap(manifest.pnpm) ? { ...manifest.pnpm } : {};
+    const overrides = isMap(pnpm.overrides) ? { ...pnpm.overrides } : {};
+    manifest.pnpm = { ...pnpm, overrides: { ...overrides, ...PROFILE_PEER_OVERRIDES } };
+  }
+  writeJson(manifestPath, manifest, 0o600);
+
+  if (!safeMode) {
+    // Resident bundles declare peer ranges for the DSH release they were
+    // published against. CoreAgent pins their exact versions, so authorize
+    // those identities explicitly or DSH silently skips the whole bridge and
+    // the app falls back to an unbranded upstream UI.
+    const compatibilityPath = join(profileDir, "compatibility.json");
+    let compatibility: Record<string, unknown> = {};
+    if (existsSync(compatibilityPath)) {
+      try {
+        const parsed = JSON.parse(readFileSync(compatibilityPath, "utf8")) as unknown;
+        if (isMap(parsed)) compatibility = parsed;
+      } catch {
+        compatibility = {};
+      }
+    }
+    for (const bundle of [
+      ...RESIDENT_BUNDLES,
+      {
+        name: BRIDGE_BUNDLE_NAME,
+        version: "2.2.0-desktop.cb364f42d2f3f.r2afb7d8b",
+        runtimeVersion: CORE_AGENT_DSH_BASELINE,
+      },
+    ]) {
+      const key = `${bundle.name}@${bundle.version}`;
+      const versions = Array.isArray(compatibility[key])
+        ? compatibility[key].filter(
+            (version): version is string => typeof version === "string",
+          )
+        : [];
+      if (!versions.includes(bundle.runtimeVersion)) {
+        compatibility[key] = [...versions, bundle.runtimeVersion];
+      }
+    }
+    writeJson(compatibilityPath, compatibility, 0o600);
+  }
+
+  const patchPath = join(profileDir, "cordis.patch.yml");
+  if (!existsSync(patchPath)) {
+    writeFileSync(patchPath, "[]\n", { mode: 0o600 });
+  }
+  chmodSync(patchPath, 0o600);
+
+  if (safeMode) return profileDir;
+  removeLegacyDuplicateWorkBuddyEntry(patchPath);
+
+  for (const [name, source] of [
+    [BUNDLE_NAME, bundleSource],
+    [BRIDGE_BUNDLE_NAME, bridgeSource],
+  ] as const) {
+    const packageRoot = join(profileDir, "node_modules", ...name.split("/"));
+    mkdirSync(dirname(packageRoot), { recursive: true, mode: 0o700 });
+    try {
+      const stat = lstatSync(packageRoot);
+      if (stat.isSymbolicLink() && bundleLinkPointsTo(packageRoot, source)) {
+        continue;
+      }
+      removeTreeSync(packageRoot);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    symlinkSync(
+      source,
+      packageRoot,
+      process.platform === "win32" ? "junction" : "dir",
+    );
+  }
+  return profileDir;
+}
+
+function bundleLinkPointsTo(linkPath: string, source: string): boolean {
+  try {
+    return realpathSync(linkPath) === realpathSync(source);
+  } catch {
+    // A link to an unmounted old DMG fails realpath. Recreate it from the
+    // currently running app rather than silently launching an unbranded DSH.
+    return false;
+  }
+}
+
+export class RuntimeSupervisor extends EventEmitter {
+  private child: ChildProcessByStdio<null, Readable, Readable> | null = null;
+  private state: RuntimeState = "idle";
+  private startedAt: Date | null = null;
+  private port: number | null = null;
+  private url: string | null = null;
+  private authenticatedUrl: string | null = null;
+  private lastError: string | null = null;
+  private readonly logs: string[] = [];
+  private profileDir: string;
+  private readonly launcherPath: string;
+  private readonly compatibility: RuntimeCompatibility;
+  private readonly compatibilityFailures: string[];
+  private readonly onboardingVerified: boolean;
+  private readonly onboarding: CompatibilityManifest["onboarding"];
+  private activeSafeMode = false;
+  private heartbeatTimer: NodeJS.Timeout | null = null;
+  private startPromise: Promise<RuntimeStatus> | null = null;
+
+  constructor(private readonly options: RuntimeSupervisorOptions) {
+    super();
+    const manifest = loadCompatibilityManifest(options.appRoot);
+    this.launcherPath = resolveLocalDshEntry(options.appRoot);
+    const compatibility = assessDshCompatibility(
+      options.appRoot,
+      options.allowUnverifiedDsh === true,
+    );
+    this.compatibility = compatibility.compatibility;
+    this.compatibilityFailures = compatibility.failures;
+    this.onboardingVerified = compatibility.onboardingVerified;
+    this.onboarding = manifest.onboarding;
+    this.profileDir = join(options.paths.profiles, PROFILE_NAME);
+  }
+
+  start(options: RuntimeStartOptions = {}): Promise<RuntimeStatus> {
+    const safeMode = options.safeMode === true;
+    if (this.state === "running" && safeMode === this.activeSafeMode) {
+      return this.status();
+    }
+    if (this.startPromise !== null) return this.startPromise;
+    this.startPromise = this.startInternal(safeMode).finally(() => {
+      this.startPromise = null;
+    });
+    return this.startPromise;
+  }
+
+  private async startInternal(safeMode: boolean): Promise<RuntimeStatus> {
+    if (!safeMode && this.compatibility.status === "incompatible") {
+      throw new Error(compatibilityFailureMessage(this.compatibilityFailures));
+    }
+    this.activeSafeMode = safeMode;
+    this.profileDir = prepareCoreAgentProfile(this.options, safeMode);
+    if (
+      this.compatibility.status !== "incompatible" ||
+      (safeMode && this.onboardingVerified)
+    ) {
+      prepareCoreAgentProfileSettings(
+        this.options.paths,
+        safeMode ? SAFE_PROFILE_NAME : PROFILE_NAME,
+        this.onboarding,
+      );
+    } else if (safeMode) {
+      this.pushLog(
+        "[supervisor] onboarding contract is unverified; settings were not modified",
+      );
+    }
+    this.state = "starting";
+    this.startedAt = new Date();
+    this.lastError = null;
+    this.url = null;
+    this.authenticatedUrl = null;
+    this.port = null;
+    this.pushLog(
+      safeMode
+        ? "[supervisor] starting private DSH runtime in safe mode"
+        : "[supervisor] starting private DSH runtime",
+    );
+    if (safeMode && this.compatibility.status === "incompatible") {
+      this.pushLog(
+        "[supervisor] compatibility contract mismatch detected; safe mode keeps official bundles only",
+      );
+    }
+
+    const launch = buildRuntimeLaunch(
+      this.options,
+      0,
+      safeMode ? SAFE_PROFILE_NAME : PROFILE_NAME,
+    );
+    mkdirSync(launch.cwd, { recursive: true, mode: 0o700 });
+    this.child = spawn(launch.binary, launch.args, {
+      cwd: launch.cwd,
+      env: launch.env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+
+    const child = this.child;
+    if (child === null) throw new Error("Runtime process failed to spawn");
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => this.consumeOutput(chunk, false));
+    child.stderr.on("data", (chunk: string) => this.consumeOutput(chunk, true));
+    child.once("error", (error) => {
+      // Ignore a stale child's late error: only the active child may set state.
+      if (this.child !== child) return;
+      this.lastError = redactRuntimeText(error.message);
+      this.state = "error";
+      this.pushLog(`[supervisor] spawn error: ${this.lastError}`);
+    });
+    child.once("exit", (code, signal) => {
+      // A stopped/killed child can exit after a newer child has already spawned
+      // (e.g. SIGKILL after the 5s stop grace). Without this identity guard the
+      // late exit would null the new child and mark the restart as failed.
+      if (this.child !== child) return;
+      this.clearHeartbeatTimer();
+      if (this.state !== "stopping" && this.state !== "stopped") {
+        this.state = "error";
+        this.lastError = `Runtime exited unexpectedly (code=${String(code)}, signal=${String(signal)})`;
+        this.pushLog(`[supervisor] ${this.lastError}`);
+      }
+      this.child = null;
+    });
+
+    // A fresh Profile may install resident bundles and relink peers before the
+    // web server binds. Keep the loading page visible instead of declaring a
+    // false failure at 30 seconds; child exit and the heartbeat still fail fast.
+    await this.waitForReady(180_000);
+    this.startHeartbeatTimer();
+    return this.status();
+  }
+
+  async stop(): Promise<RuntimeStatus> {
+    if (this.child === null) {
+      this.state = "stopped";
+      return this.status();
+    }
+    this.state = "stopping";
+    const child = this.child;
+    const closed = new Promise<void>((resolveClose) => {
+      child.once("exit", () => resolveClose());
+    });
+    child.kill("SIGTERM");
+    await Promise.race([
+      closed,
+      new Promise<void>((resolveTimeout) =>
+        setTimeout(() => {
+          child.kill("SIGKILL");
+          resolveTimeout();
+        }, 5_000),
+      ),
+    ]);
+    this.clearHeartbeatTimer();
+    this.child = null;
+    this.state = "stopped";
+    this.url = null;
+    this.authenticatedUrl = null;
+    this.port = null;
+    this.pushLog("[supervisor] runtime stopped");
+    return await this.status();
+  }
+
+  async restart(): Promise<RuntimeStatus> {
+    const safeMode = this.activeSafeMode;
+    await this.stop();
+    return this.start({ safeMode });
+  }
+
+  getSafeMode(): boolean {
+    return this.activeSafeMode;
+  }
+
+  getCompatibility(): RuntimeCompatibility {
+    return this.compatibility;
+  }
+
+  async status(): Promise<RuntimeStatus> {
+    const heartbeat = this.readHeartbeat();
+    const dshVersion = await this.readVersion();
+    const now = Date.now();
+    return {
+      state: this.state,
+      pid: this.child?.pid ?? null,
+      version: dshVersion,
+      home: this.options.paths.root,
+      profile: this.profileDir,
+      bundles: this.activeBundles(),
+      port: this.port,
+      url: this.url,
+      startedAt: this.startedAt?.toISOString() ?? null,
+      uptimeMs:
+        this.startedAt === null || this.state === "stopped"
+          ? null
+          : Math.max(0, now - this.startedAt.getTime()),
+      heartbeatAt: heartbeat?.createdAt ?? null,
+      heartbeatAgeMs:
+        heartbeat === null ? null : Math.max(0, now - Date.parse(heartbeat.createdAt)),
+      bundleLoaded: heartbeat !== null && this.state === "running",
+      launcher: this.launcherPath,
+      lastError: this.lastError,
+      safeMode: this.activeSafeMode,
+      compatibility: this.compatibility,
+      logs: [...this.logs],
+    };
+  }
+
+  statusSnapshot(): RuntimeStatus {
+    return {
+      state: this.state,
+      pid: this.child?.pid ?? null,
+      version: null,
+      home: this.options.paths.root,
+      profile: this.profileDir,
+      bundles: this.activeBundles(),
+      port: this.port,
+      url: this.url,
+      startedAt: this.startedAt?.toISOString() ?? null,
+      uptimeMs:
+        this.startedAt === null ? null : Math.max(0, Date.now() - this.startedAt.getTime()),
+      heartbeatAt: null,
+      heartbeatAgeMs: null,
+      bundleLoaded: false,
+      launcher: this.launcherPath,
+      lastError: this.lastError,
+      safeMode: this.activeSafeMode,
+      compatibility: this.compatibility,
+      logs: [...this.logs],
+    };
+  }
+
+  getAuthenticatedUrl(): string | null {
+    return this.state === "running" ? this.authenticatedUrl : null;
+  }
+
+  private activeBundles(): string[] {
+    return this.activeSafeMode
+      ? [BASE_BUNDLE, WEB_BUNDLE]
+      : [
+          BASE_BUNDLE,
+          WEB_BUNDLE,
+          OFFICIAL_PLUGIN_MARKET_BUNDLE,
+          BUNDLE_NAME,
+        ];
+  }
+
+  private async readVersion(): Promise<string | null> {
+    try {
+      const path = join(dirname(this.launcherPath), "..", "package.json");
+      const manifest = readJson<{ version?: string }>(path);
+      return manifest.version ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  private readHeartbeat(): HeartbeatFile | null {
+    try {
+      const heartbeatPath = join(this.options.paths.root, "coreagent", "runtime-heartbeat.json");
+      const parsed = readJson<HeartbeatFile>(heartbeatPath);
+      if (parsed.bundle !== BUNDLE_NAME || !Number.isInteger(parsed.pid)) return null;
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  private consumeOutput(chunk: string, stderr: boolean): void {
+    const ready = parseDshRuntimeReady(chunk);
+    if (ready !== null) {
+      this.port = ready.port;
+      this.url = ready.baseUrl;
+      this.authenticatedUrl = ready.authenticatedUrl;
+      this.state = "running";
+      this.pushLog(`[runtime] ready on ${this.url}`);
+    }
+    for (const line of chunk.split(/\r?\n/)) {
+      if (line.trim() === "" || ready !== null) continue;
+      this.pushLog(`${stderr ? "[stderr]" : "[stdout]"} ${line}`);
+    }
+  }
+
+  private pushLog(line: string): void {
+    const clean = redactRuntimeText(line);
+    this.logs.push(clean);
+    if (this.logs.length > MAX_LOG_LINES) this.logs.shift();
+    this.emit("log", clean);
+  }
+
+  private async waitForReady(timeoutMs: number): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (this.state === "running" && this.port !== null && (await isPortReachable(this.port))) {
+        return;
+      }
+      if (this.state === "error" || this.child === null) {
+        throw new Error(this.lastError ?? "Runtime failed before readiness");
+      }
+      await new Promise((resolveWait) => setTimeout(resolveWait, 250));
+    }
+    await this.stop();
+    throw new Error(`Runtime did not become ready within ${timeoutMs}ms`);
+  }
+
+  private startHeartbeatTimer(): void {
+    this.clearHeartbeatTimer();
+    this.heartbeatTimer = setInterval(() => {
+      if (this.port === null || this.state !== "running") return;
+      void isPortReachable(this.port).then((ready) => {
+        if (!ready && this.state === "running") {
+          this.pushLog("[health] runtime port is no longer reachable");
+        }
+      });
+    }, 3_000);
+  }
+
+  private clearHeartbeatTimer(): void {
+    if (this.heartbeatTimer !== null) clearInterval(this.heartbeatTimer);
+    this.heartbeatTimer = null;
+  }
+}
+
+export async function isPortReachable(port: number): Promise<boolean> {
+  return new Promise((resolveReady) => {
+    const socket = createConnection({ host: "127.0.0.1", port });
+    const finish = (ready: boolean) => {
+      socket.destroy();
+      resolveReady(ready);
+    };
+    socket.setTimeout(700);
+    socket.once("connect", () => finish(true));
+    socket.once("timeout", () => finish(false));
+    socket.once("error", () => finish(false));
+  });
+}

@@ -1,0 +1,105 @@
+{
+  "manifestVersion": 2,
+  "dshVersion": "0.2.3-alpha.2",
+  "cordisVersion": "4.2.0-alpha.1",
+  "cordisPlugins": {
+    "@deepseek-ai/cordis-plugin-group": "1.2.0-alpha.1",
+    "@deepseek-ai/cordis-plugin-include": "1.2.0-alpha.1",
+    "@deepseek-ai/cordis-plugin-loader": "1.2.0-alpha.1",
+    "@deepseek-ai/cordis-plugin-timer": "1.3.0-alpha.1"
+  },
+  "nodeVersion": "24.22.3",
+  "electronMajor": 44,
+  "bundles": [
+    "@deepseek-ai/dsh-base",
+    "@deepseek-ai/dsh-web-app",
+    "@deepseek-ai/dsh-experimental-plugin-market-bundle",
+    "@coreagent/runtime-bundle"
+  ],
+  "extensionBundle": {
+    "name": "@coreagent/runtime-bundle",
+    "files": {
+      "package.json": "e2ed227baa8e4691ced67c2b519088e2816ca61d08df2058929754cdb0d93809",
+      "cordis.patch.yml": "29dc7005b5c3623241088f75cd94e84ff30d542fbe90910169a094e20421c6ea",
+      "dist/index.js": "704962e8182a383f1f3437da850741061c7465662bfa9af2d9c4c2718515da63",
+      "dist/client.js": "a529d4742ed29d53b81316c50bb2c2d0b0464d1c0064dded821deb64e0a43fc6"
+    }
+  },
+  "patchTargets": [
+    "ui-brand-official"
+  ],
+  "slots": [
+    "main",
+    "shell.overlay",
+    "sidebar.panellist",
+    "sidebar.brand.mark",
+    "sidebar.brand.name",
+    "conversation.hero.brand.mark",
+    "conversation.input.dock",
+    "conversation.input.model.options",
+    "conversation.input.model.pane",
+    "settings.notice",
+    "settings.section"
+  ],
+  "residentBundles": [
+    {
+      "name": "@agents-anywhere/dsh-bridge-next",
+      "version": "2.2.0-desktop.cb364f42d2f3f.r2afb7d8b",
+      "dshVersion": "0.2.3-alpha.2"
+    },
+    {
+      "name": "dsh-connect-workbuddy",
+      "version": "5.35.2",
+      "dshVersion": "0.2.3-alpha.2"
+    },
+    {
+      "name": "dsh-armory",
+      "version": "2.5.19",
+      "dshVersion": "0.2.3-alpha.2"
+    }
+  ],
+  "remoteContracts": [
+    {
+      "service": "pluginMarket",
+      "package": "@deepseek-ai/dsh-plugin-market",
+      "file": "lib/typert.remote-client.js",
+      "marker": "pluginMarket/listIndexes"
+    },
+    {
+      "service": "pluginManager",
+      "package": "@deepseek-ai/dsh-plugin-manager",
+      "file": "lib/typert.remote-client.js",
+      "marker": "pluginManager/installBundle"
+    },
+    {
+      "service": "skills",
+      "package": "@deepseek-ai/dsh-client-ui-skill",
+      "file": "lib/client.js",
+      "marker": "remote.skills"
+    },
+    {
+      "service": "session",
+      "package": "@deepseek-ai/dsh-client-ui-settings-models",
+      "file": "lib/client.js",
+      "marker": "remote.session"
+    },
+    {
+      "service": "llm",
+      "package": "@deepseek-ai/dsh-llm",
+      "file": "lib/typert.remote-client.js",
+      "marker": "llm/listConfigurableProviders"
+    },
+    {
+      "service": "settings",
+      "package": "@deepseek-ai/dsh-api-settings-controller",
+      "file": "lib/typert.remote-client.js",
+      "marker": "settings/describe"
+    }
+  ],
+  "onboarding": {
+    "namespace": "ui-settings-general",
+    "field": "welcomeNoticeVersion",
+    "version": "2026-09-28.1"
+  },
+  "testedAt": "2026-12-02"
+}

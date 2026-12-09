@@ -1,0 +1,14 @@
+{
+  "name": "@coreagent/connector-system-info",
+  "version": "0.1.0-p0",
+  "private": true,
+  "type": "module",
+  "main": "dist/index.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.18.2",
+    "zod": "^3.25.76"
+  }
+}

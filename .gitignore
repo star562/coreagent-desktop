@@ -1,0 +1,16 @@
+node_modules/
+dist/
+dist-electron/
+dist-renderer/
+dist-packages/
+artifacts/
+.tmp/
+.coreagent-dev/
+vendor/
+coverage/
+*.log
+.DS_Store
+._*
+.env
+.env.*
+!.env.example
