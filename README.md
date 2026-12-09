@@ -40,7 +40,7 @@ Runtime、生命周期、安全边界与安装包；聊天、会话、工作区�
 ## 快速开始
 
 ```bash
-git clone <repo-url> coreagent-desktop
+git clone https://github.com/star562/coreagent-desktop.git coreagent-desktop
 cd coreagent-desktop
 corepack enable            # 或自备 pnpm 9
 pnpm install --frozen-lockfile
