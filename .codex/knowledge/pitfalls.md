@@ -809,3 +809,27 @@
   回归 tests/window-titlebar.test.ts 8 例；scripts/probe_window_drag.ts
   真机冒烟：Mac 3 个 drag 面 computed=drag、控件 no-drag、sidebar/composer
   正常挂载（web 模式捷径键不受影响）。Win 原生按钮+drag 条需用户侧实测。
+
+## Mac 插件市场 Failed to fetch + 一直重新连接（2026-12-09）
+
+- 现象：插件发现页报“主目录和备用目录均无法读取 / pluginMarket/search
+  failed: Failed to fetch”，左下角“重新连接中”，点修复无效。
+- 排查：终端 curl 四个索引源（gcore/cdn jsdelivr、unpkg、fastly）全 200 →
+  不是网络源问题。Failed to fetch 是渲染端调 runtime API 失败，伴随重连 →
+  runtime 本身断连/崩溃循环。
+- 根因：上一会话退出（强退/崩溃）未回收子进程树。stop() 只 child.kill 直接
+  子进程（node runtime），runtime 派生的 uv/python 连接器孙进程成孤儿，
+  占住 mcp serverName/端口（connector-status 报 “serverName already in
+  use”），新会话 runtime 崩溃循环。ps 见周一残留 node 286% CPU + 3 个 uv 92%。
+  用户当时还是从挂载 DMG 跑旧包（/Volumes/CoreAgent Installer），Applications
+  里也是旧包。
+- 处置：kill 孤儿进程树 → 用新 zip 重装 /Applications（ditto + xattr -dr
+  quarantine）→ detach 残留 DMG → 真机探针 scripts/probe_plugin_market.ts
+  确认市场恢复（社区源 14315 插件、卡片/安装按钮齐全、无错误横幅）。
+- 加固：runtime-supervisor 新增导出 killProcessTree（posix 进程组信号，
+  无组时 ps 枚举子孙；win taskkill /T /F）；runtime spawn 加 detached
+  （posix）；stop() 先杀树再补 child.kill（兼容 mock/非 detached）；
+  start()  spawn 前按 runtime-heartbeat.json 回收上一会话残留树。
+  回归 tests/process-tree.test.ts（孙进程一并回收）+ restart-guard 3 例。
+- 坑：vitest restart-guard 用 FakeChild（只认自身 kill 发 exit），stop 若
+  只走 killProcessTree 会挂 5s×3 超时；必须保留 child.kill 兜底。

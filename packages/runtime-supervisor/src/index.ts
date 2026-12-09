@@ -1,6 +1,7 @@
 import {
   execFileSync,
   spawn,
+  spawnSync,
   type ChildProcessByStdio,
 } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -907,6 +908,69 @@ export function removeTreeSync(path: string): void {
 }
 
 /**
+ * Terminate a process AND its descendants. The Runtime spawns connector
+ * subprocesses (uv / python / node helpers); killing only the direct child
+ * leaves them orphaned, holding connector serverNames and ports so the next
+ * session crash-loops ("serverName already in use", endless reconnect).
+ * POSIX: the Runtime is spawned detached, so its process group can be
+ * signalled in one call; older/stale trees without a group fall back to
+ * enumerating descendants via ps. Windows: taskkill /T reaps the tree.
+ */
+export function killProcessTree(
+  pid: number,
+  signal: NodeJS.Signals = "SIGKILL",
+): void {
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return;
+  if (process.platform === "win32") {
+    spawnSync("taskkill.exe", ["/pid", String(pid), "/T", "/F"], {
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    return;
+  }
+  try {
+    process.kill(-pid, signal);
+    return;
+  } catch {
+    // No such process group (stale tree from an older build): enumerate.
+  }
+  const descendants = new Set<number>([pid]);
+  try {
+    const table = execFileSync("ps", ["-eo", "pid=,ppid="], {
+      encoding: "utf8",
+    });
+    const children = new Map<number, number[]>();
+    for (const line of table.split("\n")) {
+      const parts = line.trim().split(/\s+/);
+      const child = Number(parts[0]);
+      const parent = Number(parts[1]);
+      if (!Number.isInteger(child) || !Number.isInteger(parent)) continue;
+      const list = children.get(parent) ?? [];
+      list.push(child);
+      children.set(parent, list);
+    }
+    const queue = [pid];
+    while (queue.length > 0) {
+      const current = queue.pop() as number;
+      for (const child of children.get(current) ?? []) {
+        if (descendants.has(child)) continue;
+        descendants.add(child);
+        queue.push(child);
+      }
+    }
+  } catch {
+    // ps unavailable: fall through to signalling the root only.
+  }
+  for (const target of descendants) {
+    try {
+      process.kill(target, signal);
+    } catch {
+      // Already exited.
+    }
+  }
+}
+
+/**
  * Electron binary that runs Node work (the DSH Host) with ELECTRON_RUN_AS_NODE=1.
  * macOS uses the Helper so the child carries no Dock or single-instance
  * behaviour; other platforms use the main executable. Mirrors DSH NEXT.
@@ -1535,9 +1599,21 @@ export class RuntimeSupervisor extends EventEmitter {
       safeMode ? SAFE_PROFILE_NAME : PROFILE_NAME,
     );
     mkdirSync(launch.cwd, { recursive: true, mode: 0o700 });
+    // Reap a previous session's Runtime tree before spawning: a force-quit or
+    // crash can leave the old Runtime and its connector subprocesses alive,
+    // holding serverNames/ports that would crash-loop the new session.
+    const stale = this.readHeartbeat();
+    if (stale !== null && stale.pid !== process.pid) {
+      try {
+        killProcessTree(stale.pid, "SIGKILL");
+      } catch {
+        // Stale pid already gone or unreachable; spawning proceeds.
+      }
+    }
     this.child = spawn(launch.binary, launch.args, {
       cwd: launch.cwd,
       env: launch.env,
+      detached: process.platform !== "win32",
       stdio: ["ignore", "pipe", "pipe"],
     });
 
@@ -1586,12 +1662,25 @@ export class RuntimeSupervisor extends EventEmitter {
     const closed = new Promise<void>((resolveClose) => {
       child.once("exit", () => resolveClose());
     });
-    child.kill("SIGTERM");
+    // Signal the whole tree first (group kill reaches connector grandchildren
+    // while the leader is still alive to parent them), then the direct child
+    // so non-detached/mocked children still observe the signal.
+    killProcessTree(child.pid ?? 0, "SIGTERM");
+    try {
+      child.kill("SIGTERM");
+    } catch {
+      // Already exited.
+    }
     await Promise.race([
       closed,
       new Promise<void>((resolveTimeout) =>
         setTimeout(() => {
-          child.kill("SIGKILL");
+          killProcessTree(child.pid ?? 0, "SIGKILL");
+          try {
+            child.kill("SIGKILL");
+          } catch {
+            // Already exited.
+          }
           resolveTimeout();
         }, 5_000),
       ),
