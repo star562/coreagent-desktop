@@ -15241,7 +15241,7 @@ window.__ModuleLoader__.load({
       return directory?.getSnapshot ? directory.getSnapshot() : null;
     }
 
-    function installBlankSessionRemoval() {
+    function installSessionRemoval() {
       if (typeof document === "undefined") return;
       const STYLE_ID = "coreagent-blank-session-removal";
       if (!document.getElementById(STYLE_ID)) {
@@ -15249,6 +15249,33 @@ window.__ModuleLoader__.load({
         style.id = STYLE_ID;
         style.textContent = `
           [data-row-key^="session:"] { position: relative; }
+          .ca-session-menu {
+            position: fixed;
+            z-index: 1200;
+            min-width: 190px;
+            padding: 4px;
+            border: 1px solid var(--dsw-alias-border, #e5e7eb);
+            border-radius: 8px;
+            background: var(--dsw-alias-bg-elevated, #ffffff);
+            box-shadow: 0 8px 24px rgba(0, 0, 0, .12);
+            -webkit-app-region: no-drag;
+          }
+          .ca-session-menu button {
+            display: block;
+            width: 100%;
+            padding: 6px 10px;
+            border: 0;
+            border-radius: 6px;
+            background: transparent;
+            text-align: left;
+            font-size: 13px;
+            color: var(--dsw-alias-label-primary, #111827);
+            cursor: pointer;
+            -webkit-app-region: no-drag;
+          }
+          .ca-session-menu button:hover {
+            background: var(--dsw-alias-interactive-bg-hover, rgba(0, 0, 0, .06));
+          }
           .ca-session-remove {
             position: absolute;
             right: 6px;
@@ -15277,8 +15304,62 @@ window.__ModuleLoader__.load({
         `;
         document.head.appendChild(style);
       }
+      // Upstream offers no session delete (only archive) and hides every row
+      // action for blank sessions. Mirror the workspace-delete semantics
+      // ("remove from list, keep records") with a right-click menu on every
+      // session row plus a hover button on action-less blank rows.
+      const menu = document.createElement("div");
+      menu.className = "ca-session-menu";
+      menu.setAttribute("role", "menu");
+      menu.hidden = true;
+      const item = document.createElement("button");
+      item.type = "button";
+      item.setAttribute("role", "menuitem");
+      item.textContent = "删除会话（移出列表）";
+      menu.appendChild(item);
+      document.body.appendChild(menu);
+      let menuTarget = null;
+      const closeMenu = () => {
+        menu.hidden = true;
+        menuTarget = null;
+      };
+      document.addEventListener("click", closeMenu, true);
+      document.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") closeMenu();
+      }, true);
+      window.addEventListener("blur", closeMenu);
+      item.addEventListener("click", (event) => {
+        event.stopPropagation();
+        const id = menuTarget;
+        closeMenu();
+        const workspaces = coreagentWorkspaces;
+        if (!id || !workspaces?.archiveSession) return;
+        void workspaces.archiveSession(id).catch((error) => {
+          console.error("[coreagent] session removal failed:", error);
+        });
+      });
       const scan = () => {
         for (const row of document.querySelectorAll('[data-row-key^="session:"]')) {
+          const id = (row.dataset.rowKey ?? "").slice("session:".length);
+          if (row.dataset.caMenu !== "1") {
+            row.dataset.caMenu = "1";
+            // Non-blank rows carry the upstream ellipsis/right-click menu,
+            // which now includes our registered 删除会话 contribution; only
+            // action-less blank rows need the private fallback menu.
+            if (!row.querySelector('[class*="rowActions"]')) {
+              row.addEventListener("contextmenu", (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                menuTarget = id;
+                menu.hidden = false;
+                const rect = menu.getBoundingClientRect();
+                const x = Math.min(event.clientX, window.innerWidth - rect.width - 8);
+                const y = Math.min(event.clientY, window.innerHeight - rect.height - 8);
+                menu.style.left = `${Math.max(8, x)}px`;
+                menu.style.top = `${Math.max(8, y)}px`;
+              });
+            }
+          }
           if (row.dataset.caRemove === "1") continue;
           // Upstream renders rowActions only for non-blank sessions; those
           // already carry the official menu (archive/pin/fork).
@@ -15287,19 +15368,18 @@ window.__ModuleLoader__.load({
           const button = document.createElement("button");
           button.type = "button";
           button.className = "ca-session-remove";
-          button.title = "移出列表（归档会话）";
-          button.setAttribute("aria-label", "移出列表（归档会话）");
+          button.title = "删除会话（移出列表）";
+          button.setAttribute("aria-label", "删除会话（移出列表）");
           button.innerHTML =
             '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
             '<path d="M2 4h12M3 4l1 9h8l1-9M6 7v4M10 7v4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>';
           button.addEventListener("click", (event) => {
             event.stopPropagation();
             event.preventDefault();
-            const id = (row.dataset.rowKey ?? "").slice("session:".length);
             const workspaces = coreagentWorkspaces;
             if (!id || !workspaces?.archiveSession) return;
             void workspaces.archiveSession(id).catch((error) => {
-              console.error("[coreagent] blank session removal failed:", error);
+              console.error("[coreagent] session removal failed:", error);
             });
           });
           row.appendChild(button);
@@ -15327,7 +15407,7 @@ window.__ModuleLoader__.load({
       // the sidebar at all. Offer the upstream-sanctioned removal (archive,
       // which the default hide-archived view drops from the list) as a row
       // button on exactly those action-less rows.
-      installBlankSessionRemoval();
+      installSessionRemoval();
       if (typeof document === "undefined") return () => {};
       document.getElementById(GLOBAL_CHROME_STYLE_ID)?.remove();
       const style = document.createElement("style");
@@ -16165,6 +16245,39 @@ window.__ModuleLoader__.load({
 
     async function apply(ctx) {
       coreagentWorkspaces = ctx.get("workspaces");
+      // Contribute 删除会话 into the upstream session context menu so it shows
+      // in the row's ellipsis ("…") trigger and right-click, matching how
+      // workspace delete is discovered. Upstream has no hard session delete;
+      // archive removes it from the default list (records kept), the same
+      // semantics as workspace delete.
+      const contextMenus = ctx.get("contextMenus");
+      if (contextMenus?.register) {
+        ctx.effect(
+          () =>
+            contextMenus.register({
+              id: "coreagent-session-remove",
+              target: "session",
+              order: 90,
+              resolve: (target) => [
+                {
+                  id: "coreagent-session-remove",
+                  label: "删除会话（移出列表）",
+                  danger: true,
+                  separatorBefore: true,
+                  failureLabel: "删除会话失败",
+                  run: async () => {
+                    const workspaces = ctx.get("workspaces");
+                    if (!workspaces?.archiveSession) {
+                      throw new Error("会话服务尚未就绪，请稍后重试");
+                    }
+                    await workspaces.archiveSession(target.sessionId);
+                  },
+                },
+              ],
+            }),
+          "coreagent session removal menu",
+        );
+      }
       try {
         await mountExpertPersonaRemote(ctx);
       } catch (error) {

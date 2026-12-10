@@ -56,6 +56,10 @@ try {
 
   await page.locator('button:has-text("新会话")').first().click();
   await page.waitForTimeout(2_000);
+  // Create a second session so the first one is non-active: archiving the
+  // active blank session makes the app auto-create a fresh placeholder.
+  await page.locator('button:has-text("新会话")').first().click();
+  await page.waitForTimeout(2_000);
 
   results.rowCandidates = await page.evaluate(() => {
     const sel = [
@@ -88,18 +92,49 @@ try {
   results.removal = await (async () => {
     const before = await page.locator('[data-row-key^="session:"]').count();
     const row = page.locator("[class*='sessionRow']").first();
-    await row.hover();
-    await page.waitForTimeout(400);
-    const btn = row.locator(".ca-session-remove");
-    const hasButton = (await btn.count()) > 0;
-    if (hasButton) {
-      await btn.click();
-      await page.waitForTimeout(1_800);
+    const beforeId = await row.getAttribute("data-row-key");
+    await row.click({ button: "right" });
+    await page.waitForTimeout(600);
+    const menu = page.locator(".ca-session-menu");
+    const menuVisible = await menu.isVisible().catch(() => false);
+    const itemText = menuVisible
+      ? await menu.locator("button").first().textContent()
+      : null;
+    if (menuVisible) {
+      if (process.env.CORECONA_PROBE_READONLY === "1") {
+        await page.keyboard.press("Escape");
+      } else {
+        await menu.locator("button").first().click();
+        await page.waitForTimeout(1_800);
+      }
     }
     const after = await page.locator('[data-row-key^="session:"]').count();
-    return { before, hasButton, after };
+    const afterId = await page
+      .locator("[class*='sessionRow']")
+      .first()
+      .getAttribute("data-row-key")
+      .catch(() => null);
+    return { before, menuVisible, itemText, after, beforeId, afterId, replaced: beforeId !== afterId };
   })();
   await page.screenshot({ path: join(appRoot, ".tmp", "session-after-removal.png") });
+
+  results.ellipsisMenu = await (async () => {
+    await page.locator("[class*='sessionRow']").first().hover();
+    await page.waitForTimeout(400);
+    const trigger = page
+      .locator("[class*='sessionRow'] [class*='rowActions'] button")
+      .first();
+    if ((await trigger.count()) === 0) return { present: false };
+    await trigger.click();
+    await page.waitForTimeout(800);
+    const items = await page.evaluate(() =>
+      Array.from(document.querySelectorAll("[role='menuitem']")).map((n) =>
+        (n.textContent ?? "").trim().slice(0, 40),
+      ),
+    );
+    await page.keyboard.press("Escape");
+    return { present: true, items };
+  })();
 
   const row = page
     .locator("[class*='sessionRow']")
