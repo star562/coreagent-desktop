@@ -131,6 +131,18 @@ export function createIsolatedRuntimeEnvironment(
     CORECONA_HOME: paths.root,
     CORECONA_WORKSPACE: paths.workspace,
     NO_COLOR: "1",
+    // The harness plugin manager spawns pnpm inside the Runtime (uninstall /
+    // upstream install). Without the private store config it resolves the
+    // user-level global store and refuses with ERR_PNPM_UNEXPECTED_STORE
+    // because the profile node_modules was linked from CoreAgent's store.
+    // Mirror profile-installer's pnpm env so both paths agree.
+    PNPM_HOME: join(paths.root, "pnpm-home"),
+    npm_config_store_dir: join(paths.root, "pnpm-home", "store", "v3"),
+    npm_config_cache_dir: join(paths.root, "pnpm-home", "cache"),
+    npm_config_registry: "https://registry.npmjs.org",
+    npm_config_prefer_offline: "true",
+    npm_config_confirm_modules_purge: "false",
+    COREPACK_ENABLE_DOWNLOAD_PROMPT: "0",
   };
 }
 

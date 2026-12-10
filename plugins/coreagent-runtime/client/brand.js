@@ -86,6 +86,9 @@ window.__ModuleLoader__.load({
     const POPULARITY_CACHE_KEY = "coreagent:npm-popularity:v1";
     const STARS_CACHE_KEY = "coreagent:github-stars:v1";
     const PLUGIN_MARKET_CACHE_KEY = "coreagent:plugin-market:v1";
+    // Set by apply(); lets DOM-level helpers reach the harness workspaces
+    // service (archiveSession) without threading ctx through every installer.
+    let coreagentWorkspaces = null;
     // The market index republishes every few hours; a day-long local cache
     // keeps reopening the plugin page instant (offline-first first paint)
     // while a background refresh still lands the newest catalogue.
@@ -15238,7 +15241,93 @@ window.__ModuleLoader__.load({
       return directory?.getSnapshot ? directory.getSnapshot() : null;
     }
 
+    function installBlankSessionRemoval() {
+      if (typeof document === "undefined") return;
+      const STYLE_ID = "coreagent-blank-session-removal";
+      if (!document.getElementById(STYLE_ID)) {
+        const style = document.createElement("style");
+        style.id = STYLE_ID;
+        style.textContent = `
+          [data-row-key^="session:"] { position: relative; }
+          .ca-session-remove {
+            position: absolute;
+            right: 6px;
+            top: 50%;
+            transform: translateY(-50%);
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 22px;
+            height: 22px;
+            padding: 0;
+            border: 0;
+            border-radius: 6px;
+            background: transparent;
+            color: var(--dsw-alias-label-secondary, #6b7280);
+            cursor: pointer;
+            opacity: 0;
+            -webkit-app-region: no-drag;
+          }
+          [data-row-key^="session:"]:hover .ca-session-remove,
+          .ca-session-remove:focus-visible { opacity: 1; }
+          .ca-session-remove:hover {
+            background: var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,.06));
+            color: var(--dsw-alias-label-primary, #111827);
+          }
+        `;
+        document.head.appendChild(style);
+      }
+      const scan = () => {
+        for (const row of document.querySelectorAll('[data-row-key^="session:"]')) {
+          if (row.dataset.caRemove === "1") continue;
+          // Upstream renders rowActions only for non-blank sessions; those
+          // already carry the official menu (archive/pin/fork).
+          if (row.querySelector('[class*="rowActions"]')) continue;
+          row.dataset.caRemove = "1";
+          const button = document.createElement("button");
+          button.type = "button";
+          button.className = "ca-session-remove";
+          button.title = "移出列表（归档会话）";
+          button.setAttribute("aria-label", "移出列表（归档会话）");
+          button.innerHTML =
+            '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
+            '<path d="M2 4h12M3 4l1 9h8l1-9M6 7v4M10 7v4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+          button.addEventListener("click", (event) => {
+            event.stopPropagation();
+            event.preventDefault();
+            const id = (row.dataset.rowKey ?? "").slice("session:".length);
+            const workspaces = coreagentWorkspaces;
+            if (!id || !workspaces?.archiveSession) return;
+            void workspaces.archiveSession(id).catch((error) => {
+              console.error("[coreagent] blank session removal failed:", error);
+            });
+          });
+          row.appendChild(button);
+        }
+      };
+      let scheduled = false;
+      const schedule = () => {
+        if (scheduled) return;
+        scheduled = true;
+        requestAnimationFrame(() => {
+          scheduled = false;
+          scan();
+        });
+      };
+      new MutationObserver(schedule).observe(document.body, {
+        childList: true,
+        subtree: true,
+      });
+      scan();
+    }
+
     function installGlobalChrome() {
+      // Upstream hides every row action (menu trigger included) for blank
+      // sessions, so a freshly created empty session cannot be removed from
+      // the sidebar at all. Offer the upstream-sanctioned removal (archive,
+      // which the default hide-archived view drops from the list) as a row
+      // button on exactly those action-less rows.
+      installBlankSessionRemoval();
       if (typeof document === "undefined") return () => {};
       document.getElementById(GLOBAL_CHROME_STYLE_ID)?.remove();
       const style = document.createElement("style");
@@ -16075,6 +16164,7 @@ window.__ModuleLoader__.load({
     ];
 
     async function apply(ctx) {
+      coreagentWorkspaces = ctx.get("workspaces");
       try {
         await mountExpertPersonaRemote(ctx);
       } catch (error) {

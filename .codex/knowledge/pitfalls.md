@@ -833,3 +833,24 @@
   回归 tests/process-tree.test.ts（孙进程一并回收）+ restart-guard 3 例。
 - 坑：vitest restart-guard 用 FakeChild（只认自身 kill 发 exit），stop 若
   只走 killProcessTree 会挂 5s×3 超时；必须保留 child.kill 兜底。
+
+## 新建会话不能删除 / 插件卸载 ERR_PNPM_UNEXPECTED_STORE（2026-12-10）
+
+- 会话：harness workspace Rows.tsx 对 blank（新建无消息）会话
+  `getTriggerProps(row.blank ? undefined : …)` 且 `!row.blank && rowActions`，
+  即空白行不渲染菜单触发器与任何行动作 → 无删除/归档入口。上游会话生命周期
+  只有 archive/unarchive/pin/fork（workspaces service），没有硬删除。
+  修复：brand.js installBlankSessionRemoval() 给无 rowActions 的 session 行
+  补行内按钮，调 ctx.workspaces.archiveSession(id)（默认 hide-archived 视图
+  即移出列表）。真机探针 probe_session_delete.ts 验证 1→0。
+- 卸载：harness pluginManager 在 RUNTIME 内 spawn pnpm；runtime env
+  （createIsolatedRuntimeEnvironment）原先不带 pnpm store 配置 → pnpm 解析
+  用户全局 store（~/Library/pnpm/store/v3），与 profile node_modules
+  .modules.yaml 记录的私有 store 冲突 → ERR_PNPM_UNEXPECTED_STORE。
+  安装走 electron profile-installer（带 --config.store-dir）故安装正常、
+  卸载失败。修复：path-policy createIsolatedRuntimeEnvironment 镜像
+  PNPM_HOME / npm_config_store_dir / cache_dir / registry / prefer_offline /
+  confirm_modules_purge / COREPACK_ENABLE_DOWNLOAD_PROMPT。
+  回归 tests/runtime-pnpm-store.test.ts。
+- 探针教训：已安装页是 harness 官方 plugin manager（内置/实验性/已安装+开关），
+  常驻 bundle 无卸载按钮；社区插件卸载在行菜单里，探针勿假设顶层“卸载”按钮。
