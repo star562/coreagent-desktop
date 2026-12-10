@@ -119,7 +119,10 @@ try {
   await page.screenshot({ path: join(appRoot, ".tmp", "session-after-removal.png") });
 
   results.ellipsisMenu = await (async () => {
-    await page.locator("[class*='sessionRow']").first().hover();
+    await page
+      .locator("[class*='sessionRow']:has([class*='rowActions'])")
+      .first()
+      .hover();
     await page.waitForTimeout(400);
     const trigger = page
       .locator("[class*='sessionRow'] [class*='rowActions'] button")
