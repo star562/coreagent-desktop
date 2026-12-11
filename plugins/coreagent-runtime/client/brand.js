@@ -89,6 +89,11 @@ window.__ModuleLoader__.load({
     // Set by apply(); lets DOM-level helpers reach the harness workspaces
     // service (archiveSession) without threading ctx through every installer.
     let coreagentWorkspaces = null;
+    // Set by apply(); lets the model pane persist the user's pick as the
+    // default for future sessions (upstream agentDefaultModel.saveSelection,
+    // which writes the profile patch). Without this, a stale saved default
+    // (e.g. a model whose quota ran out) keeps winning over the user's pick.
+    let coreagentDefaultModel = null;
     // The market index republishes every few hours; a day-long local cache
     // keeps reopening the plugin page instant (offline-first first paint)
     // while a background refresh still lands the newest catalogue.
@@ -15157,6 +15162,20 @@ window.__ModuleLoader__.load({
               ? { reasoningEffort: model.reasoning.defaultEffort }
               : {}),
           });
+          // Remember the pick as the default so new sessions/subagents do not
+          // keep falling back to a stale saved model with exhausted quota.
+          if (answer === undefined || answer.ok !== false) {
+            const saved = coreagentDefaultModel?.saveSelection?.({
+              provider: active.id,
+              model: model.id,
+              ...(model.reasoning?.defaultEffort
+                ? { reasoningEffort: model.reasoning.defaultEffort }
+                : {}),
+            });
+            void saved?.catch?.((error) => {
+              console.error("[coreagent] default model save failed:", error);
+            });
+          }
           if (answer !== undefined && answer.ok === false) {
             reportFailure(answer.error?.message ?? "模型切换失败");
           }
@@ -15239,6 +15258,58 @@ window.__ModuleLoader__.load({
         return unsubscribe;
       }, [directory]);
       return directory?.getSnapshot ? directory.getSnapshot() : null;
+    }
+
+    // The composer model trigger label reflects the active selection (upstream
+    // menu or CoreAgent pane). Persist whichever model the user lands on as
+    // the default so new sessions/subagents stop inheriting a stale saved
+    // default whose quota may be exhausted.
+    function installDefaultModelFollow(ctx) {
+      const service = ctx.get("agentDefaultModel");
+      if (!service?.saveSelection) return;
+      let catalog = null;
+      let catalogAt = 0;
+      let lastLabel = null;
+      let savedKey = null;
+      const loadCatalog = async () => {
+        if (catalog && Date.now() - catalogAt < 60_000) return catalog;
+        const answer = await ctx.remote.session.modelCatalog();
+        if (answer?.ok) {
+          catalog = answer.value.groups ?? [];
+          catalogAt = Date.now();
+        }
+        return catalog ?? [];
+      };
+      const tick = async () => {
+        const triggers = document.querySelectorAll(
+          '[data-composer-card] button[aria-haspopup="menu"]',
+        );
+        const trigger = triggers[triggers.length - 1];
+        if (!trigger) return;
+        const label = (trigger.textContent ?? "").trim();
+        if (!label || label === lastLabel || label === "请选择模型") return;
+        lastLabel = label;
+        const groups = await loadCatalog();
+        for (const group of groups) {
+          for (const model of group.models ?? []) {
+            if (label === model.name || label.startsWith(model.name)) {
+              const key = `${group.id}/${model.id}`;
+              if (key === savedKey) return;
+              savedKey = key;
+              void service
+                .saveSelection({ provider: group.id, model: model.id })
+                .catch((error) => {
+                  console.error("[coreagent] default model save failed:", error);
+                });
+              return;
+            }
+          }
+        }
+      };
+      const timer = setInterval(() => {
+        void tick();
+      }, 1_500);
+      ctx.effect(() => () => clearInterval(timer), "coreagent default model follow");
     }
 
     function installSessionRemoval() {
@@ -16245,6 +16316,8 @@ window.__ModuleLoader__.load({
 
     async function apply(ctx) {
       coreagentWorkspaces = ctx.get("workspaces");
+      coreagentDefaultModel = ctx.get("agentDefaultModel");
+      installDefaultModelFollow(ctx);
       // Contribute 删除会话 into the upstream session context menu so it shows
       // in the row's ellipsis ("…") trigger and right-click, matching how
       // workspace delete is discovered. Upstream has no hard session delete;
