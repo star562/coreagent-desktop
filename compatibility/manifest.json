@@ -20,7 +20,7 @@
     "name": "@coreagent/runtime-bundle",
     "files": {
       "package.json": "e2ed227baa8e4691ced67c2b519088e2816ca61d08df2058929754cdb0d93809",
-      "cordis.patch.yml": "fc29a19abde31b411f3452294100ab12c3356989633d24cb69817fdd2ff8585f",
+      "cordis.patch.yml": "a3b51fded124985145ee55e2848d721503239f2352bdb848117f8b918f569913",
       "dist/index.js": "704962e8182a383f1f3437da850741061c7465662bfa9af2d9c4c2718515da63",
       "dist/client.js": "8a927fd8305929fe5f1671e1164202fb4d594aa682cd8a8776a6a6825ae342cb"
     }

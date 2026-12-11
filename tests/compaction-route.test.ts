@@ -1,0 +1,30 @@
+import { createRequire } from "node:module";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+
+const appRoot = join(import.meta.dirname, "..");
+const requireSupervisor = createRequire(
+  join(appRoot, "packages", "runtime-supervisor", "package.json"),
+);
+const YAML = requireSupervisor("yaml") as typeof import("yaml");
+
+describe("compaction summarization route", () => {
+  it("routes compaction at a reachable cloud lane, not the conversation model", () => {
+    const doc = YAML.parse(
+      readFileSync(
+        join(appRoot, "plugins", "coreagent-runtime", "cordis.patch.yml"),
+        "utf8",
+      ),
+    ) as Array<Record<string, unknown>>;
+    const comp = doc.find((row) => row.id === "compaction-basic");
+    const config = comp?.config as Record<string, unknown> | undefined;
+    expect(config?.summarizationProvider).toBe("qwen-token-plan-cn");
+    expect(config?.summarizationModel).toBe("deepseek-v4.1-flash-1017");
+    // The provider skeleton must stay intact next to the compaction entry.
+    const llm = doc.find((row) => row.id === "llm-pi-ai");
+    const providers = (llm?.config as Record<string, unknown> | undefined)
+      ?.providers as Record<string, unknown> | undefined;
+    expect(Object.keys(providers ?? {})).toContain("qwen-token-plan-cn");
+  });
+});

@@ -190,3 +190,15 @@
               - text
               - image
         apiKeyEnv: QWEN_TOKEN_PLAN_CN_API_KEY
+
+# Compaction inherits the conversation's current model by default. When that
+# model is a local endpoint that is down (e.g. 127.0.0.1:8000 while the server
+# lives on another host), switching to a cloud model fails with
+# "context compaction failed: ECONNREFUSED" and the switch is blocked. Route
+# summarization at the always-reachable cloud lane instead so pressure relief
+# and model switches never depend on a dead local endpoint.
+- id: compaction-basic
+  name: "@deepseek-ai/dsh-compaction-basic"
+  config:
+    summarizationProvider: qwen-token-plan-cn
+    summarizationModel: deepseek-v4.1-flash-1017
