@@ -17,6 +17,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { installPnpmCommandAliases } from "./bundle_pnpm_runtime.mjs";
+import { assertNoSecrets } from "./assert_no_secrets.mjs";
 import { prunePackagedTree } from "./prune_packaged_tree.mjs";
 import { repairPackagedSymlinks } from "./repair_packaged_symlinks.mjs";
 import { stageWindowsNodeModules } from "./stage_win_node_modules.mjs";
@@ -94,6 +95,7 @@ async function packAppAsar(resourcesApp) {
     ),
   );
   const asarPath = join(dirname(resourcesApp), "app.asar");
+  assertNoSecrets(resourcesApp);
   await asar.createPackageWithOptions(resourcesApp, asarPath, {
     // asar matches `unpack` against ABSOLUTE file paths, so directory-scoped
     // patterns like plugins/** never hit; unpackDir matches relative dirs.

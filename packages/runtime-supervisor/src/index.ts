@@ -1369,6 +1369,11 @@ export function prepareCoreAgentProfile(
         ...(isMap(manifest.dependencies) ? manifest.dependencies : {}),
         [BUNDLE_NAME]: "file:../../../../plugins/coreagent-runtime",
       [BRIDGE_BUNDLE_NAME]: "file:../../../../plugins/dsh-bridge-next",
+      // The app patch ships a provider skeleton (grouped model menu on fresh
+      // installs). cordis resolves patch entries from the profile root, so the
+      // provider plugin must be a direct dependency, not only transitive.
+      "@deepseek-ai/dsh-llm-pi-ai": CORE_AGENT_DSH_BASELINE,
+      "@deepseek-ai/dsh-credentials": CORE_AGENT_DSH_BASELINE,
       };
   manifest.dependencies = dependencies;
 

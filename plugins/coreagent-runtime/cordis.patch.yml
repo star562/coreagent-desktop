@@ -40,3 +40,153 @@
       name: "@coreagent/runtime-bundle"
       config:
         heartbeatIntervalMs: 2000
+
+# Provider skeleton so fresh installs show the model menu grouped by provider
+# immediately. NO credentials ship here: the key is supplied by the user via
+# 设置 > 模型 (apiKeyEnv). Personal keys/tokens live only in the user profile.
+- id: llm-pi-ai
+  name: "@deepseek-ai/dsh-llm-pi-ai"
+  config:
+    providers:
+      qwen-token-plan-cn:
+        baseURL: https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1
+        models:
+          - id: deepseek-v4-flash-0731
+            name: DeepSeek V4 Flash 0731
+            contextWindow: 1000000
+            maxTokens: 384000
+            input:
+              - text
+          - id: deepseek-v4-pro
+            name: DeepSeek V4 Pro
+            contextWindow: 1000000
+            maxTokens: 384000
+            input:
+              - text
+          - id: deepseek-v4-pro-0813
+            name: DeepSeek V4 Pro 0813
+            contextWindow: 1000000
+            maxTokens: 384000
+            input:
+              - text
+          - id: deepseek-v4.1-flash
+            name: DeepSeek V4.1 Flash
+            contextWindow: 1000000
+            maxTokens: 384000
+            input:
+              - text
+              - image
+          - id: deepseek-v4.1-flash-1017
+            name: DeepSeek V4.1 Flash 1017
+            contextWindow: 1000000
+            maxTokens: 384000
+            input:
+              - text
+              - image
+          - id: glm-5
+            name: GLM-5
+            contextWindow: 202752
+            maxTokens: 16384
+            input:
+              - text
+          - id: glm-5.1
+            name: GLM-5.1
+            contextWindow: 202752
+            maxTokens: 128000
+            input:
+              - text
+          - id: glm-5.2
+            name: GLM-5.2
+            contextWindow: 1000000
+            maxTokens: 131072
+            input:
+              - text
+          - id: glm-5.3
+            name: GLM-5.3
+            contextWindow: 1000000
+            maxTokens: 131072
+            input:
+              - text
+          - id: kimi-k2.5
+            name: Kimi K2.5
+            contextWindow: 262144
+            maxTokens: 98304
+            input:
+              - text
+              - image
+          - id: kimi-k2.6
+            name: Kimi K2.6
+            contextWindow: 262144
+            maxTokens: 262144
+            input:
+              - text
+              - image
+          - id: kimi-k2.7-code
+            name: Kimi K2.7 Code
+            contextWindow: 262144
+            maxTokens: 16384
+            input:
+              - text
+              - image
+          - id: MiniMax-M2.5
+            name: MiniMax-M2.5
+            contextWindow: 196608
+            maxTokens: 32768
+            input:
+              - text
+          - id: qwen3.6-flash
+            name: Qwen3.6 Flash
+            contextWindow: 1000000
+            maxTokens: 65536
+            input:
+              - text
+              - image
+          - id: qwen3.6-plus
+            name: Qwen3.6 Plus
+            contextWindow: 1000000
+            maxTokens: 65536
+            input:
+              - text
+              - image
+          - id: qwen3.7-max
+            name: Qwen3.7 Max
+            contextWindow: 1000000
+            maxTokens: 131072
+            input:
+              - text
+          - id: qwen3.7-plus
+            name: Qwen3.7 Plus
+            contextWindow: 1000000
+            maxTokens: 65536
+            input:
+              - text
+              - image
+          - id: qwen3.8-flash
+            name: Qwen3.8 Flash
+            contextWindow: 1000000
+            maxTokens: 131072
+            input:
+              - text
+              - image
+          - id: qwen3.8-max
+            name: Qwen3.8 Max
+            contextWindow: 1000000
+            maxTokens: 131072
+            input:
+              - text
+              - image
+          - id: qwen4-max
+            name: Qwen4 Max
+            contextWindow: 1000000
+            maxTokens: 262144
+            input:
+              - text
+              - image
+          - id: qwen4-max-preview
+            name: Qwen4 Max Preview
+            contextWindow: 1000000
+            maxTokens: 393216
+            input:
+              - text
+              - image
+        apiKeyEnv: QWEN_TOKEN_PLAN_CN_API_KEY

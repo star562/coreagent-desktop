@@ -15265,6 +15265,109 @@ window.__ModuleLoader__.load({
     // the default so new sessions/subagents stop inheriting a stale saved
     // default whose quota may be exhausted.
     function installDefaultModelFollow(ctx) {
+      // Upstream only renders provider groups for configured/authenticated
+      // providers, so a fresh device (no keys yet) sees a flat free list and
+      // the grouped picker entry disappears. Offer an always-visible grouped
+      // picker in the composer bar backed by the model directory.
+      const GROUPS_EVENT = "coreagent-open-model-groups";
+      try {
+      ctx.slots.inject("conversation.input.dock", () =>
+        ctx.slots.register(
+          {
+            name: "conversation.input.dock",
+            id: "coreagent-model-groups",
+            order: 40,
+          },
+          function ModelGroupsButton() {
+            return jsx("button", {
+              type: "button",
+              className: "ca-model-groups-button",
+              "aria-label": "模型分组",
+              title: "按供应商分组选择模型",
+              onClick: () => window.dispatchEvent(new Event(GROUPS_EVENT)),
+            }, [
+              jsx(Icon, { key: "icon", kind: "sliders", size: 14 }),
+              jsx("span", { key: "label", children: "模型分组" }),
+            ]);
+          },
+        ),
+      );
+      ctx.slots.inject("shell.overlay", () =>
+        ctx.slots.register(
+          { name: "shell.overlay", id: "coreagent-model-groups-overlay", order: 40 },
+          function ModelGroupsOverlay() {
+            const [open, setOpen] = useState(false);
+            const [groups, setGroups] = useState([]);
+            useEffect(() => {
+              const show = () => {
+                const resolver = ctx.get("modelDirectories");
+                const sessionId = activeSessionIdentifier(ctx);
+                const directory =
+                  resolver && sessionId !== null
+                    ? resolver.directoryFor(sessionId)
+                    : null;
+                const snapshot = directory?.store?.getSnapshot?.();
+                setGroups(Array.isArray(snapshot?.groups) ? snapshot.groups : []);
+                setOpen(true);
+              };
+              window.addEventListener(GROUPS_EVENT, show);
+              return () => window.removeEventListener(GROUPS_EVENT, show);
+            }, []);
+            if (!open) return null;
+            const pick = (group, model) => {
+              const resolver = ctx.get("modelDirectories");
+              const sessionId = activeSessionIdentifier(ctx);
+              const directory =
+                resolver && sessionId !== null
+                  ? resolver.directoryFor(sessionId)
+                  : null;
+              void directory?.select?.({ provider: group.id, model: model.id });
+              setOpen(false);
+            };
+            return jsx("div", {
+              className: "ca-model-groups-overlay",
+              role: "dialog",
+              "aria-label": "模型分组",
+              onClick: (event) => {
+                if (event.target === event.currentTarget) setOpen(false);
+              },
+            }, [
+              jsx("div", { key: "panel", className: "ca-model-groups-panel" }, [
+                jsx("div", { key: "head", className: "ca-model-groups-head" }, [
+                  jsx("strong", { key: "t", children: "按供应商分组" }),
+                  jsx("button", {
+                    key: "x",
+                    type: "button",
+                    "aria-label": "关闭",
+                    onClick: () => setOpen(false),
+                    children: "×",
+                  }),
+                ]),
+                groups.length === 0
+                  ? jsx("div", { key: "empty", className: "ca-model-groups-empty" },
+                      "暂无可用模型分组；请先在 设置 > 模型 配置供应商密钥。")
+                  : groups.map((group) =>
+                      jsx("div", { key: group.id, className: "ca-model-groups-group" }, [
+                        jsx("div", { key: "h", className: "ca-model-groups-title" },
+                          group.name ?? group.id),
+                        jsx("div", { key: "list", className: "ca-model-groups-list" },
+                          (group.models ?? []).map((model) =>
+                            jsx("button", {
+                              key: model.id,
+                              type: "button",
+                              onClick: () => pick(group, model),
+                            }, model.name ?? model.id),
+                          )),
+                      ]),
+                    ),
+              ]),
+            ]);
+          },
+        ),
+      );
+      } catch (error) {
+        console.error("[coreagent] model groups picker install failed:", error);
+      }
       const service = ctx.get("agentDefaultModel");
       if (!service?.saveSelection) return;
       let catalog = null;
@@ -15371,6 +15474,83 @@ window.__ModuleLoader__.load({
           .ca-session-remove:hover {
             background: var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,.06));
             color: var(--dsw-alias-label-primary, #111827);
+          }
+          .ca-model-groups-button {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            padding: 4px 8px;
+            border: 0;
+            border-radius: 6px;
+            background: transparent;
+            color: var(--dsw-alias-label-secondary, #6b7280);
+            font-size: 12px;
+            cursor: pointer;
+            -webkit-app-region: no-drag;
+          }
+          .ca-model-groups-button:hover {
+            background: var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,.06));
+            color: var(--dsw-alias-label-primary, #111827);
+          }
+          .ca-model-groups-overlay {
+            position: fixed;
+            inset: 0;
+            z-index: 1100;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: rgba(0, 0, 0, .32);
+            -webkit-app-region: no-drag;
+          }
+          .ca-model-groups-panel {
+            width: min(560px, 92vw);
+            max-height: 76vh;
+            overflow: auto;
+            padding: 14px;
+            border-radius: 10px;
+            background: var(--dsw-alias-bg-elevated, #ffffff);
+            box-shadow: 0 16px 48px rgba(0, 0, 0, .2);
+          }
+          .ca-model-groups-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 10px;
+          }
+          .ca-model-groups-head button {
+            border: 0;
+            background: transparent;
+            font-size: 16px;
+            cursor: pointer;
+            color: var(--dsw-alias-label-secondary, #6b7280);
+          }
+          .ca-model-groups-title {
+            margin: 10px 0 6px;
+            font-size: 12px;
+            font-weight: 600;
+            color: var(--dsw-alias-label-secondary, #6b7280);
+          }
+          .ca-model-groups-list {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+          }
+          .ca-model-groups-list button {
+            padding: 5px 10px;
+            border: 1px solid var(--dsw-alias-border, #e5e7eb);
+            border-radius: 999px;
+            background: transparent;
+            font-size: 12px;
+            cursor: pointer;
+            color: var(--dsw-alias-label-primary, #111827);
+          }
+          .ca-model-groups-list button:hover {
+            background: var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,.06));
+          }
+          .ca-model-groups-empty {
+            padding: 12px 0;
+            font-size: 13px;
+            color: var(--dsw-alias-label-secondary, #6b7280);
           }
         `;
         document.head.appendChild(style);
