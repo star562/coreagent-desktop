@@ -206,3 +206,10 @@
     # reachable cloud lane. All other policy fields stay upstream defaults.
     summarizationProvider: qwen-token-plan-cn
     summarizationModel: deepseek-v4.1-flash-1017
+    # Per-model policy (upstream knob): align the checkpoint cap with the
+    # adapter model's advertised output capacity so long histories are not
+    # cut mid-structure ("summarization truncated at the token cap").
+    modelPolicies:
+      - provider: qwen-token-plan-cn
+        model: deepseek-v4.1-flash-1017
+        maxTokens: 384000
