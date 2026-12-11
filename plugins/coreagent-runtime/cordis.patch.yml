@@ -200,5 +200,9 @@
 - id: compaction-basic
   name: "@deepseek-ai/dsh-compaction-basic"
   config:
+    # Upstream summarizes with the route that last answered; when that route
+    # is a dead local endpoint the switch is blocked. summarizationProvider /
+    # summarizationModel are upstream-supported knobs; point them at the
+    # reachable cloud lane. All other policy fields stay upstream defaults.
     summarizationProvider: qwen-token-plan-cn
     summarizationModel: deepseek-v4.1-flash-1017
