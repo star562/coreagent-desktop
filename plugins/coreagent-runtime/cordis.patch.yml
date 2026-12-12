@@ -83,18 +83,6 @@
             input:
               - text
               - image
-          - id: glm-5
-            name: GLM-5
-            contextWindow: 202752
-            maxTokens: 16384
-            input:
-              - text
-          - id: glm-5.1
-            name: GLM-5.1
-            contextWindow: 202752
-            maxTokens: 128000
-            input:
-              - text
           - id: glm-5.2
             name: GLM-5.2
             contextWindow: 1000000
@@ -105,33 +93,14 @@
             name: GLM-5.3
             contextWindow: 1000000
             maxTokens: 131072
+            reasoning: high
             input:
               - text
-          - id: kimi-k2.5
-            name: Kimi K2.5
-            contextWindow: 262144
-            maxTokens: 98304
-            input:
-              - text
-              - image
-          - id: kimi-k2.6
-            name: Kimi K2.6
-            contextWindow: 262144
-            maxTokens: 262144
-            input:
-              - text
-              - image
-          - id: kimi-k2.7-code
-            name: Kimi K2.7 Code
-            contextWindow: 262144
-            maxTokens: 16384
-            input:
-              - text
-              - image
-          - id: MiniMax-M2.5
-            name: MiniMax-M2.5
-            contextWindow: 196608
-            maxTokens: 32768
+          - id: glm-5.4
+            name: GLM-5.4
+            contextWindow: 1000000
+            maxTokens: 131072
+            reasoning: high
             input:
               - text
           - id: qwen3.6-flash
@@ -179,13 +148,6 @@
             name: Qwen4 Max
             contextWindow: 1000000
             maxTokens: 262144
-            input:
-              - text
-              - image
-          - id: qwen4-max-preview
-            name: Qwen4 Max Preview
-            contextWindow: 1000000
-            maxTokens: 393216
             input:
               - text
               - image
