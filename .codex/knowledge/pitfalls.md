@@ -854,3 +854,28 @@
   回归 tests/runtime-pnpm-store.test.ts。
 - 探针教训：已安装页是 harness 官方 plugin manager（内置/实验性/已安装+开关），
   常驻 bundle 无卸载按钮；社区插件卸载在行菜单里，探针勿假设顶层“卸载”按钮。
+
+## 模型切换/截断/额度 三连（2026-12-12）
+
+- 本地模型“已达到输出 token 上限”：会话日志 stopReason=length、
+  outputTokens=1、usage.cacheReadTokens≈255008，而请求头 maxTokens=32768。
+  直连本地服务（短/长/流式/tools/reasoning_effort=medium/high）全部
+  finish_reason=stop → 服务本身正常；是**会话上下文超过服务端真实 n_ctx**，
+  只剩 1 token 可生成。模型配置 contextWindow 必须填服务端真实 n_ctx
+  （不能填模型理论值），超长会话需新开或换更大 ctx 服务；maxTokens 对齐
+  n_predict。本机 splash 配置 current: contextWindow 131072, maxTokens 32768。
+- 云 API“额度用尽”：token-plan key 对 1-token 请求也 429
+  insufficient_quota: "1-month quota has been exhausted, reset 12-30 16:00 UTC"。
+  控制台看到的有额度通常是另一账户/套餐/通用余额，不是该 token-plan key；
+  排查时先比 key 指纹与端点，别只看控制台。
+- enable_thinking 400：实测定点 glm-5.3/5.4 拒绝 false（none/true 200）。
+  自定义模型清单缺 reasoning 元数据时默认按 off 发送 → 400。修复：
+  glm-5.3/5.4 标 reasoning: high。清单已按 /v1/models 实拉结果剔除
+  glm-5/5.1、kimi-*、MiniMax-M2.5、qwen4-max-preview，补 glm-5.4；
+  图片/音视频模型不进聊天清单。
+- 压缩：上游 summarize 用“最后成功应答的路由”；summarizationProvider/Model
+  是官方 knob。超长 checkpoint 用 modelPolicies.maxTokens 对齐模型输出容量；
+  小窗口本地模型用 modelPolicies.headroomTokens 防默认 65536 挤爆预算。
+  全局 threshold/retain/retries 保持上游默认，勿乱调。
+- 诊断脚本 scripts/diag_models.mjs：读 profile/credentials，做云 1-token 与
+  本地短请求探测，并扫最近会话的 model/finishReason/maxTokens（不打印密钥）。
