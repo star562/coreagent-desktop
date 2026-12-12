@@ -74,6 +74,14 @@ try {
 
   results.pickB = await pick(page, "local/Qwen4-35B-A3B-4bit");
   results.labelB = await label(page);
+  const input2 = page.locator('[data-composer-input][role="textbox"]').first();
+  await input2.click();
+  await page.keyboard.type("回复两个字：收到", { delay: 20 });
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(25_000);
+  results.localTurnError = await page.evaluate(() =>
+    (document.body.innerText.match(/本轮运行失败[^\n]{0,120}|已达到输出 token 上限[^\n]{0,120}/g) ?? []).slice(0, 2),
+  );
   results.switchError = await page.evaluate(() =>
     (document.body.innerText.match(/Cannot switch[^\n]{0,160}|本轮运行失败[^\n]{0,120}/g) ?? []).slice(0, 2),
   );
