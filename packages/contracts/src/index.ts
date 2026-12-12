@@ -749,6 +749,22 @@ export type CompleteConnectorOAuthRequest = z.infer<
   typeof CompleteConnectorOAuthRequestSchema
 >;
 
+export interface ConfigureLocalModelRequest {
+  baseURL: string;
+  key: string;
+  route?: string;
+  model?: string;
+}
+
+export interface ConfigureLocalModelResult {
+  provider: string;
+  model: string;
+  contextWindow: number;
+  maxTokens: number;
+  reasoning?: string;
+  reasoningEfforts?: Record<string, string>;
+}
+
 export interface CoreAgentBridge {
   getSnapshot(): Promise<DashboardSnapshot>;
   startRuntime(): Promise<ActionResult>;
@@ -765,6 +781,9 @@ export interface CoreAgentBridge {
   saveAgentModelSettings(
     settings: SaveAgentModelSettings,
   ): Promise<AgentModelSettings>;
+  configureLocalModel(
+    request: ConfigureLocalModelRequest,
+  ): Promise<ConfigureLocalModelResult>;
   startAgentTask(request: StartAgentTask): Promise<AgentTask>;
   cancelAgentTask(taskId: string): Promise<AgentTask>;
   respondAgentPermission(

@@ -23,7 +23,16 @@ const credText = existsSync(credPath) ? readFileSync(credPath, "utf8") : "";
 const refs = {};
 for (const line of credText.split("\n")) {
   const m = /^  ([A-Z0-9_]+): (.+)$/.exec(line);
-  if (m) refs[m[1]] = m[2].trim();
+  if (m) {
+    let value = m[2].trim();
+    if (
+      (value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'"))
+    ) {
+      value = value.slice(1, -1);
+    }
+    refs[m[1]] = value;
+  }
 }
 
 const patchPath = join(home, "profiles", "coreagent-p0", "cordis.patch.yml");

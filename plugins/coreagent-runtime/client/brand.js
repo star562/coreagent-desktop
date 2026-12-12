@@ -14753,6 +14753,127 @@ window.__ModuleLoader__.load({
       },
     ];
 
+    function LocalModelAutoConfig() {
+      const [baseURL, setBaseURL] = useState("http://192.168.31.223:8000/v1");
+      const [key, setKey] = useState("");
+      const [route, setRoute] = useState("splash");
+      const [model, setModel] = useState("");
+      const [busy, setBusy] = useState(false);
+      const [message, setMessage] = useState("");
+      const save = async () => {
+        setBusy(true);
+        setMessage("");
+        try {
+          const bridge = window.coreagent;
+          if (typeof bridge?.configureLocalModel !== "function") {
+            throw new Error("桌面桥未就绪，请重启应用");
+          }
+          const result = await bridge.configureLocalModel({
+            baseURL,
+            key,
+            route,
+            ...(model.trim() === "" ? {} : { model: model.trim() }),
+          });
+          setMessage(
+            `已自动配置 ${result.provider}/${result.model}：上下文 ${result.contextWindow}，输出上限 ${result.maxTokens}` +
+              (result.reasoning ? `，推理 ${result.reasoning}` : "") +
+              "。正在重载运行时…",
+          );
+          await requestDesktopHarnessReload({});
+          setMessage((current) => `${current}\n配置已生效。`);
+        } catch (error) {
+          setMessage(`配置失败：${error instanceof Error ? error.message : String(error)}`);
+        } finally {
+          setBusy(false);
+        }
+      };
+      const inputStyle = {
+        width: "100%",
+        padding: "6px 9px",
+        border: "1px solid var(--dsw-alias-border, #e5e7eb)",
+        borderRadius: 6,
+        background: "transparent",
+        color: "var(--dsw-alias-label-primary, #111827)",
+        fontSize: 13,
+      };
+      return jsx("div", { style: { display: "grid", gap: 10, maxWidth: 640 } }, [
+        jsx("div", {
+          key: "hint",
+          style: { fontSize: 12, color: "var(--dsw-alias-label-secondary, #6b7280)" },
+          children:
+            "自动读取本地服务 /v1/models，按真实上下文/推理能力写入模型配置。更换云 API Key：在 设置 > 模型 的密钥框直接输入新 key 并保存即可覆盖；按 Backspace 清除旧 key（已保存的 key 不会回填显示）。",
+        }),
+        jsx("label", { key: "u", style: { display: "grid", gap: 4, fontSize: 12 } }, [
+          jsx("span", { key: "l", children: "本地服务地址" }),
+          jsx("input", {
+            key: "i",
+            style: inputStyle,
+            value: baseURL,
+            onChange: (event) => setBaseURL(event.target.value),
+            placeholder: "http://192.168.31.223:8000/v1",
+          }),
+        ]),
+        jsx("label", { key: "k", style: { display: "grid", gap: 4, fontSize: 12 } }, [
+          jsx("span", { key: "l", children: "API Key（本地可为 1234）" }),
+          jsx("input", {
+            key: "i",
+            style: inputStyle,
+            value: key,
+            type: "password",
+            onChange: (event) => setKey(event.target.value),
+          }),
+        ]),
+        jsx("div", { key: "row", style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 } }, [
+          jsx("label", { key: "r", style: { display: "grid", gap: 4, fontSize: 12 } }, [
+            jsx("span", { key: "l", children: "供应商名称" }),
+            jsx("input", {
+              key: "i",
+              style: inputStyle,
+              value: route,
+              onChange: (event) => setRoute(event.target.value),
+            }),
+          ]),
+          jsx("label", { key: "m", style: { display: "grid", gap: 4, fontSize: 12 } }, [
+            jsx("span", { key: "l", children: "模型 ID（留空取第一个）" }),
+            jsx("input", {
+              key: "i",
+              style: inputStyle,
+              value: model,
+              onChange: (event) => setModel(event.target.value),
+            }),
+          ]),
+        ]),
+        jsx("button", {
+          key: "save",
+          type: "button",
+          disabled: busy,
+          onClick: () => void save(),
+          style: {
+            justifySelf: "start",
+            padding: "7px 14px",
+            border: 0,
+            borderRadius: 6,
+            background: "var(--dsw-alias-button-primary, #2563eb)",
+            color: "#fff",
+            cursor: busy ? "default" : "pointer",
+          },
+          children: busy ? "正在探测…" : "自动探测并保存",
+        }),
+        message === ""
+          ? null
+          : jsx("pre", {
+              key: "msg",
+              style: {
+                margin: 0,
+                whiteSpace: "pre-wrap",
+                fontSize: 12,
+                color: "var(--dsw-alias-label-secondary, #6b7280)",
+              },
+              children: message,
+            }),
+      ]);
+    }
+
     function FreeSearchSettings({ openPanel = () => {} }) {
       const [engine, setEngine] = useState("auto");
       return jsx("div", { className: "ca-page ca-settings-search" }, [
@@ -15265,109 +15386,6 @@ window.__ModuleLoader__.load({
     // the default so new sessions/subagents stop inheriting a stale saved
     // default whose quota may be exhausted.
     function installDefaultModelFollow(ctx) {
-      // Upstream only renders provider groups for configured/authenticated
-      // providers, so a fresh device (no keys yet) sees a flat free list and
-      // the grouped picker entry disappears. Offer an always-visible grouped
-      // picker in the composer bar backed by the model directory.
-      const GROUPS_EVENT = "coreagent-open-model-groups";
-      try {
-      ctx.slots.inject("conversation.input.dock", () =>
-        ctx.slots.register(
-          {
-            name: "conversation.input.dock",
-            id: "coreagent-model-groups",
-            order: 40,
-          },
-          function ModelGroupsButton() {
-            return jsx("button", {
-              type: "button",
-              className: "ca-model-groups-button",
-              "aria-label": "模型分组",
-              title: "按供应商分组选择模型",
-              onClick: () => window.dispatchEvent(new Event(GROUPS_EVENT)),
-            }, [
-              jsx(Icon, { key: "icon", kind: "sliders", size: 14 }),
-              jsx("span", { key: "label", children: "模型分组" }),
-            ]);
-          },
-        ),
-      );
-      ctx.slots.inject("shell.overlay", () =>
-        ctx.slots.register(
-          { name: "shell.overlay", id: "coreagent-model-groups-overlay", order: 40 },
-          function ModelGroupsOverlay() {
-            const [open, setOpen] = useState(false);
-            const [groups, setGroups] = useState([]);
-            useEffect(() => {
-              const show = () => {
-                const resolver = ctx.get("modelDirectories");
-                const sessionId = activeSessionIdentifier(ctx);
-                const directory =
-                  resolver && sessionId !== null
-                    ? resolver.directoryFor(sessionId)
-                    : null;
-                const snapshot = directory?.store?.getSnapshot?.();
-                setGroups(Array.isArray(snapshot?.groups) ? snapshot.groups : []);
-                setOpen(true);
-              };
-              window.addEventListener(GROUPS_EVENT, show);
-              return () => window.removeEventListener(GROUPS_EVENT, show);
-            }, []);
-            if (!open) return null;
-            const pick = (group, model) => {
-              const resolver = ctx.get("modelDirectories");
-              const sessionId = activeSessionIdentifier(ctx);
-              const directory =
-                resolver && sessionId !== null
-                  ? resolver.directoryFor(sessionId)
-                  : null;
-              void directory?.select?.({ provider: group.id, model: model.id });
-              setOpen(false);
-            };
-            return jsx("div", {
-              className: "ca-model-groups-overlay",
-              role: "dialog",
-              "aria-label": "模型分组",
-              onClick: (event) => {
-                if (event.target === event.currentTarget) setOpen(false);
-              },
-            }, [
-              jsx("div", { key: "panel", className: "ca-model-groups-panel" }, [
-                jsx("div", { key: "head", className: "ca-model-groups-head" }, [
-                  jsx("strong", { key: "t", children: "按供应商分组" }),
-                  jsx("button", {
-                    key: "x",
-                    type: "button",
-                    "aria-label": "关闭",
-                    onClick: () => setOpen(false),
-                    children: "×",
-                  }),
-                ]),
-                groups.length === 0
-                  ? jsx("div", { key: "empty", className: "ca-model-groups-empty" },
-                      "暂无可用模型分组；请先在 设置 > 模型 配置供应商密钥。")
-                  : groups.map((group) =>
-                      jsx("div", { key: group.id, className: "ca-model-groups-group" }, [
-                        jsx("div", { key: "h", className: "ca-model-groups-title" },
-                          group.name ?? group.id),
-                        jsx("div", { key: "list", className: "ca-model-groups-list" },
-                          (group.models ?? []).map((model) =>
-                            jsx("button", {
-                              key: model.id,
-                              type: "button",
-                              onClick: () => pick(group, model),
-                            }, model.name ?? model.id),
-                          )),
-                      ]),
-                    ),
-              ]),
-            ]);
-          },
-        ),
-      );
-      } catch (error) {
-        console.error("[coreagent] model groups picker install failed:", error);
-      }
       const service = ctx.get("agentDefaultModel");
       if (!service?.saveSelection) return;
       let catalog = null;
@@ -15474,83 +15492,6 @@ window.__ModuleLoader__.load({
           .ca-session-remove:hover {
             background: var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,.06));
             color: var(--dsw-alias-label-primary, #111827);
-          }
-          .ca-model-groups-button {
-            display: inline-flex;
-            align-items: center;
-            gap: 4px;
-            padding: 4px 8px;
-            border: 0;
-            border-radius: 6px;
-            background: transparent;
-            color: var(--dsw-alias-label-secondary, #6b7280);
-            font-size: 12px;
-            cursor: pointer;
-            -webkit-app-region: no-drag;
-          }
-          .ca-model-groups-button:hover {
-            background: var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,.06));
-            color: var(--dsw-alias-label-primary, #111827);
-          }
-          .ca-model-groups-overlay {
-            position: fixed;
-            inset: 0;
-            z-index: 1100;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            background: rgba(0, 0, 0, .32);
-            -webkit-app-region: no-drag;
-          }
-          .ca-model-groups-panel {
-            width: min(560px, 92vw);
-            max-height: 76vh;
-            overflow: auto;
-            padding: 14px;
-            border-radius: 10px;
-            background: var(--dsw-alias-bg-elevated, #ffffff);
-            box-shadow: 0 16px 48px rgba(0, 0, 0, .2);
-          }
-          .ca-model-groups-head {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            margin-bottom: 10px;
-          }
-          .ca-model-groups-head button {
-            border: 0;
-            background: transparent;
-            font-size: 16px;
-            cursor: pointer;
-            color: var(--dsw-alias-label-secondary, #6b7280);
-          }
-          .ca-model-groups-title {
-            margin: 10px 0 6px;
-            font-size: 12px;
-            font-weight: 600;
-            color: var(--dsw-alias-label-secondary, #6b7280);
-          }
-          .ca-model-groups-list {
-            display: flex;
-            flex-wrap: wrap;
-            gap: 6px;
-          }
-          .ca-model-groups-list button {
-            padding: 5px 10px;
-            border: 1px solid var(--dsw-alias-border, #e5e7eb);
-            border-radius: 999px;
-            background: transparent;
-            font-size: 12px;
-            cursor: pointer;
-            color: var(--dsw-alias-label-primary, #111827);
-          }
-          .ca-model-groups-list button:hover {
-            background: var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,.06));
-          }
-          .ca-model-groups-empty {
-            padding: 12px 0;
-            font-size: 13px;
-            color: var(--dsw-alias-label-secondary, #6b7280);
           }
         `;
         document.head.appendChild(style);
@@ -17357,6 +17298,15 @@ window.__ModuleLoader__.load({
               inject: () => ({ openPanel }),
             },
             FreeSearchSettings,
+          );
+          yield ctx.slots.register(
+            {
+              name: "settings.section",
+              id: "local-model",
+              order: 23,
+              label: () => "本地模型",
+            },
+            LocalModelAutoConfig,
           );
           yield ctx.slots.register(
             {

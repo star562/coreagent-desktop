@@ -336,6 +336,9 @@ function handle(channel: string, handler: (...args: unknown[]) => unknown): void
 
 function registerIpc(target: DesktopController): void {
   handle("coreagent:snapshot", () => target.snapshot());
+  handle("coreagent:model:configure-local", (request) =>
+    target.configureLocalModel(request as never),
+  );
   handle("coreagent:titlebar:set-theme", (isDark) => {
     if (window === null || window.isDestroyed()) return;
     if (process.platform === "win32") {

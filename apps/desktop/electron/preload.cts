@@ -47,6 +47,8 @@ const bridge: CoreAgentBridge = {
   getAgentModelSettings: () => invoke("coreagent:agent:model:get"),
   saveAgentModelSettings: (settings: SaveAgentModelSettings) =>
     invoke("coreagent:agent:model:save", settings),
+  configureLocalModel: (request) =>
+    invoke("coreagent:model:configure-local", request),
   startAgentTask: (request: StartAgentTask) =>
     invoke("coreagent:agent:start", request),
   cancelAgentTask: (taskId: string) => invoke("coreagent:agent:cancel", taskId),

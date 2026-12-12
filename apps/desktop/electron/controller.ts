@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
+import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import type {
   ActionResult,
@@ -27,6 +35,8 @@ import type {
   ConnectorAssetResult,
   ConnectorCredentialResult,
   CompleteConnectorOAuthRequest,
+  ConfigureLocalModelRequest,
+  ConfigureLocalModelResult,
   ExpertCatalog,
   InstallConnectorResult,
   InstallExpertResult,
@@ -693,6 +703,201 @@ export class DesktopController {
       });
     }
     return this.marketRepair;
+  }
+
+  /**
+   * Probe an OpenAI-compatible local endpoint and write a complete, correct
+   * provider model entry (context window / output budget / reasoning) into the
+   * active profile patch, plus its credential reference. This prevents the
+   * class of misconfiguration where contextWindow/maxTokens disagree with the
+   * server and every switch or turn truncates.
+   */
+  async configureLocalModel(
+    request: ConfigureLocalModelRequest,
+  ): Promise<ConfigureLocalModelResult> {
+    let baseURL: URL;
+    try {
+      baseURL = new URL(String(request.baseURL ?? "").trim());
+    } catch {
+      throw new Error("本地模型地址无效，请填写 http(s)://host:port/v1");
+    }
+    if (
+      baseURL.protocol !== "http:" &&
+      baseURL.protocol !== "https:"
+    ) {
+      throw new Error("本地模型地址只支持 http/https");
+    }
+    const answer = await fetch(
+      `${baseURL.toString().replace(/\/+$/, "")}/models`,
+      {
+        headers: {
+          authorization: `Bearer ${String(request.key ?? "").trim()}`,
+        },
+        signal: AbortSignal.timeout(15_000),
+      },
+    );
+    if (!answer.ok) {
+      throw new Error(`探测失败：GET /models 返回 HTTP ${answer.status}`);
+    }
+    const payload = (await answer.json()) as {
+      data?: Array<Record<string, unknown>>;
+    };
+    const rows = Array.isArray(payload.data) ? payload.data : [];
+    if (rows.length === 0) throw new Error("探测失败：/models 没有返回可用模型");
+    const wanted = String(request.model ?? "").trim();
+    const meta =
+      (wanted === ""
+        ? undefined
+        : rows.find((row) => String(row.id ?? "") === wanted)) ?? rows[0];
+    const modelId = String(meta?.id ?? "").trim();
+    if (modelId === "") throw new Error("探测失败：模型缺少 id");
+    const contextWindow = Math.max(
+      1024,
+      Math.floor(
+        Number(meta?.context_length ?? meta?.max_model_len ?? 131_072),
+      ) || 131_072,
+    );
+    const maxTokens = Math.max(
+      512,
+      Math.min(
+        32_768,
+        Math.floor(Number(meta?.max_output_tokens ?? 32_768)) ||
+          32_768,
+      ),
+    );
+    const reasoningInfo = meta?.reasoning as
+      | { thinks?: boolean; default?: string; efforts?: string[] }
+      | undefined;
+    const reasoning =
+      reasoningInfo?.thinks === true
+        ? String(reasoningInfo.default ?? "high")
+        : undefined;
+    const efforts: Record<string, string> = {};
+    if (reasoningInfo?.thinks === true) {
+      for (const effort of reasoningInfo.efforts ?? []) {
+        efforts[String(effort)] = String(effort);
+      }
+      if (Object.keys(efforts).length === 0) {
+        for (const effort of ["low", "medium", "high"]) efforts[effort] = effort;
+      }
+    }
+    const host = baseURL.hostname.replace(/[^a-zA-Z0-9]+/g, "-");
+    const route = String(request.route ?? host ?? "local")
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, "-")
+      .replace(/^-+|-+$/g, "");
+    if (!/^[a-z][a-z0-9-]*$/.test(route)) {
+      throw new Error("供应商名称需以字母开头，仅含小写字母、数字、连字符");
+    }
+    const apiKeyEnv = `${route.toUpperCase().replace(/[^A-Z0-9]+/g, "_")}_API_KEY`;
+    const input = Array.isArray(meta?.input_modalities)
+      ? (meta.input_modalities as string[])
+          .filter((m) => m === "text" || m === "image")
+      : ["text"];
+    const profilePatch = join(
+      this.paths.profiles,
+      "coreagent-p0",
+      "cordis.patch.yml",
+    );
+    if (!existsSync(profilePatch)) throw new Error("Profile patch 不存在");
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    copyFileSync(profilePatch, `${profilePatch}.bak-${stamp}`);
+    const requireYaml = createRequire(
+      join(this.appRoot, "packages", "runtime-supervisor", "package.json"),
+    );
+    const YAML = requireYaml("yaml") as typeof import("yaml");
+    const doc = YAML.parseDocument(readFileSync(profilePatch, "utf8"));
+    const rowsNode = doc.contents as import("yaml").YAMLSeq | null;
+    if (rowsNode === null || !Array.isArray((rowsNode as { items?: unknown[] }).items)) {
+      throw new Error("Profile patch 结构无效");
+    }
+    const findRow = (id: string) =>
+      (rowsNode.items as Array<import("yaml").YAMLMap>).find(
+        (row) => row?.get?.("id") === id,
+      );
+    let llm = findRow("llm-pi-ai");
+    if (llm === undefined) {
+      const created = doc.createNode({
+        id: "llm-pi-ai",
+        name: "@deepseek-ai/dsh-llm-pi-ai",
+        config: { providers: {} },
+      }) as import("yaml").YAMLMap;
+      rowsNode.items.push(created);
+      llm = created;
+    }
+    const provider = {
+      baseURL: baseURL.toString().replace(/\/+$/, ""),
+      apiKeyEnv,
+      api: "openai-completions",
+      models: [
+        {
+          id: modelId,
+          name: modelId,
+          contextWindow,
+          maxTokens,
+          input: input.length > 0 ? input : ["text"],
+          ...(reasoning === undefined ? {} : { reasoning }),
+          ...(Object.keys(efforts).length === 0
+            ? {}
+            : { reasoningEfforts: efforts }),
+        },
+      ],
+    };
+    const plain = (node: unknown) =>
+      node !== null &&
+      typeof node === "object" &&
+      "toJS" in node &&
+      typeof (node as { toJS?: unknown }).toJS === "function"
+        ? (node as { toJS: (document: unknown) => unknown }).toJS(doc)
+        : node;
+    const currentConfig = (plain(llm.get("config")) ?? {}) as {
+      providers?: Record<string, unknown>;
+    } & Record<string, unknown>;
+    const currentProviders = (plain(currentConfig.providers) ?? {}) as Record<
+      string,
+      unknown
+    >;
+    llm.set("config", {
+      ...currentConfig,
+      providers: {
+        ...currentProviders,
+        [route]: provider,
+      },
+    });
+    writeFileSync(profilePatch, doc.toString(), { mode: 0o600 });
+    chmodSync(profilePatch, 0o600);
+
+    const credentials = join(this.paths.root, ".credentials.yaml");
+    if (existsSync(credentials)) {
+      copyFileSync(credentials, `${credentials}.bak-${stamp}`);
+      const lines = readFileSync(credentials, "utf8").split("\n");
+      const value = JSON.stringify(String(request.key ?? "").trim());
+      let replaced = false;
+      for (let i = 0; i < lines.length; i += 1) {
+        if (lines[i]?.trim().startsWith(`${apiKeyEnv}:`)) {
+          lines[i] = `  ${apiKeyEnv}: ${value}`;
+          replaced = true;
+        }
+      }
+      if (!replaced) {
+        const refs = lines.findIndex((line) => line.trim() === "refs:");
+        if (refs < 0) throw new Error("凭据文件缺少 refs 段");
+        lines.splice(refs + 1, 0, `  ${apiKeyEnv}: ${value}`);
+      }
+      writeFileSync(credentials, lines.join("\n"), { mode: 0o600 });
+      chmodSync(credentials, 0o600);
+    }
+    return {
+      provider: route,
+      model: modelId,
+      contextWindow,
+      maxTokens,
+      ...(reasoning === undefined ? {} : { reasoning }),
+      ...(Object.keys(efforts).length === 0
+        ? {}
+        : { reasoningEfforts: efforts }),
+    };
   }
 
   private async runPluginMarketRepair(): Promise<ActionResult> {
