@@ -30,6 +30,9 @@ describe("compaction summarization route", () => {
     expect(policies?.[0]?.provider).toBe("qwen-token-plan-cn");
     expect(policies?.[0]?.model).toBe("deepseek-v4.1-flash-1017");
     expect(policies?.[0]?.maxTokens).toBe(384000);
+    expect(policies?.[1]?.provider).toBe("splash");
+    expect(policies?.[1]?.model).toBe("local/Qwen4-35B-A3B-4bit");
+    expect(policies?.[1]?.headroomTokens).toBe(8192);
     // The provider skeleton must stay intact next to the compaction entry.
     const llm = doc.find((row) => row.id === "llm-pi-ai");
     const providers = (llm?.config as Record<string, unknown> | undefined)

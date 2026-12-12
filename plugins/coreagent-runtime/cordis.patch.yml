@@ -213,3 +213,10 @@
       - provider: qwen-token-plan-cn
         model: deepseek-v4.1-flash-1017
         maxTokens: 384000
+      # Small-window local routes: the default 65536 headroom (sized for
+      # million-token cloud windows) plus an unset maxTokens reservation can
+      # squeeze the pressure budget below any usable history, blocking every
+      # switch. Give this local route a modest headroom so switches fit.
+      - provider: splash
+        model: local/Qwen4-35B-A3B-4bit
+        headroomTokens: 8192
