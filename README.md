@@ -1,7 +1,7 @@
 # CoreAgent
 
 CoreAgent 是一个**本地优先**的 DSH Harness 桌面发行版，基于上游
-`@deepseek-ai/dsh`（固定 `0.2.3-alpha.2`）构建。Electron 只负责窗口、私有
+`@deepseek-ai/dsh`（当前 `0.2.3-alpha.2`）构建。Electron 只负责窗口、私有
 Runtime、生命周期、安全边界与安装包；聊天、会话、工作区、插件、技能与模型
 配置直接复用官方 DSH Harness 界面，不维护平行 UI。
 
