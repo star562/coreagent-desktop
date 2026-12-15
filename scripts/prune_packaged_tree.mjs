@@ -1,5 +1,11 @@
-import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { dirname, join, relative, sep } from "node:path";
+import {
+  existsSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+} from "node:fs";
+import { dirname, extname, join, relative, resolve, sep } from "node:path";
 
 const PRUNED_DIR_NAMES = new Set([
   "src",
@@ -88,19 +94,94 @@ export function isRuntimeReferenced(dirPath) {
       const text = readFileSync(manifest, "utf8");
       // Manifests spell paths with "/" even when the packaging host is
       // Windows, where relative() would return backslashes.
-      let rel = relative(cursor, dirPath).split(sep).join("/");
+      const directoryRel = relative(cursor, dirPath).split(sep).join("/");
+      let rel = directoryRel;
       for (;;) {
         if (text.includes(rel)) return true;
         // A referenced ancestor means this directory sits inside a runtime
         // subtree: koffi ships src/koffi/src/static.js while its manifest only
         // mentions src/koffi, and pruning the inner src broke win resolves.
         const slash = rel.lastIndexOf("/");
-        if (slash <= 0) return false;
+        if (slash <= 0) break;
         rel = rel.slice(0, slash);
       }
+      if (runtimeImportsReference(cursor, text, directoryRel)) return true;
     }
     const parent = dirname(cursor);
     if (parent === cursor) return false;
     cursor = parent;
   }
+}
+
+const RUNTIME_JS_EXTENSIONS = new Set([".js", ".mjs", ".cjs"]);
+const MAX_RUNTIME_IMPORT_FILES = 256;
+const MAX_RUNTIME_IMPORT_SOURCE_BYTES = 2 * 1024 * 1024;
+const RELATIVE_IMPORT_PATTERN =
+  /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|\bimport\s*)["'](\.{1,2}\/[^"']+)["']/gu;
+
+function collectExportPaths(value, output) {
+  if (typeof value === "string") {
+    if (value.startsWith(".")) output.push(value);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectExportPaths(item, output);
+    return;
+  }
+  if (value !== null && typeof value === "object") {
+    for (const item of Object.values(value)) collectExportPaths(item, output);
+  }
+}
+
+function runtimeEntryFiles(packageRoot, manifestText) {
+  let manifest;
+  try {
+    manifest = JSON.parse(manifestText);
+  } catch {
+    return [];
+  }
+  const entries = [];
+  for (const key of ["main", "module", "browser"]) {
+    if (typeof manifest[key] === "string") entries.push(manifest[key]);
+  }
+  collectExportPaths(manifest.exports, entries);
+  if (entries.length === 0 && existsSync(join(packageRoot, "index.js"))) {
+    entries.push("index.js");
+  }
+  return [...new Set(entries.map((entry) => resolve(packageRoot, entry)))];
+}
+
+function runtimeImportsReference(packageRoot, manifestText, targetRel) {
+  const queue = runtimeEntryFiles(packageRoot, manifestText);
+  const visited = new Set();
+  while (queue.length > 0 && visited.size < MAX_RUNTIME_IMPORT_FILES) {
+    const file = queue.shift();
+    const fromRoot = relative(packageRoot, file).split(sep).join("/");
+    if (fromRoot === targetRel || fromRoot.startsWith(`${targetRel}/`)) {
+      return true;
+    }
+    if (visited.has(file) || !existsSync(file)) continue;
+    let info;
+    try {
+      info = statSync(file);
+    } catch {
+      continue;
+    }
+    if (!info.isFile() || info.size > MAX_RUNTIME_IMPORT_SOURCE_BYTES) continue;
+    visited.add(file);
+    if (!RUNTIME_JS_EXTENSIONS.has(extname(file).toLowerCase())) continue;
+    let source;
+    try {
+      source = readFileSync(file, "utf8");
+    } catch {
+      continue;
+    }
+    for (const match of source.matchAll(RELATIVE_IMPORT_PATTERN)) {
+      const candidate = resolve(dirname(file), match[1]);
+      if (!relative(packageRoot, candidate).startsWith("..")) {
+        queue.push(candidate);
+      }
+    }
+  }
+  return false;
 }

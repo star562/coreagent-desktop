@@ -9,7 +9,7 @@
   config:
     indexes:
       - https://gcore.jsdelivr.net/gh/realguan/dsh-plugin-market@dist/dsh-index.json
-      - https://unpkg.com/dsh-plugin-catalog@2026.1129.29323/index.json
+      - https://unpkg.com/dsh-plugin-catalog@2026.1214.34946/index.json
     fetchTimeoutMs: 45000
     maxBytes: 33554432
     cacheTtlMs: 21600000
@@ -20,6 +20,11 @@
 
 - id: ui-plugin-market
   disabled: true
+
+# The upstream row is disabled outside a profile literally named "desktop".
+# CoreAgent runs under its own profile name, so opt the shipped Browser tab in.
+- id: ui-sidebar-browser
+  disabled: false
 
 # Forge ships a full review board as its own sidebar entry. CoreAgent keeps the
 # worktree/forge tools but hides that extra product surface, because the shell

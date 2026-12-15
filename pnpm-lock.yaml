@@ -69,6 +69,9 @@ importers:
       '@deepseek-ai/dsh-typert-protocol':
         specifier: 0.2.3-alpha.2
         version: 0.2.3-alpha.2(@deepseek-ai/cordis@4.2.0-alpha.1)(@deepseek-ai/dsh-error@0.2.3-alpha.2(@deepseek-ai/cordis@4.2.0-alpha.1))
+      dsh-plugin-catalog:
+        specifier: 2026.1214.34946
+        version: 2026.1214.34946
       semver:
         specifier: ^7.8.6
         version: 7.8.6
@@ -4763,6 +4766,9 @@ packages:
     engines: {node: '>=8'}
     os: [darwin]
     hasBin: true
+
+  dsh-plugin-catalog@2026.1214.34946:
+    resolution: {integrity: sha512-rf706DUDWKdBrPGJjV/LQuzbI9dOTYDc49Jt/n20PbPu9s/KjxlWsD5R3rxWLHR3JJZ6WGW9EAdc/SPU/7E66g==}
 
   dotenv-expand@5.1.0:
     resolution: {integrity: sha512-YXQl1DSa4/PQyRfgrv6aoNjhasp/p4qs9FjJ4q4cQk+8m4r6k4ZSiEyytKG8f8W9gi8WsQtIObNmKd+tMzNTmA==}
@@ -12773,6 +12779,8 @@ snapshots:
   dotenv-expand@5.1.0: {}
 
   dotenv@9.0.2: {}
+
+  dsh-plugin-catalog@2026.1214.34946: {}
 
   dunder-proto@1.0.1:
     dependencies:

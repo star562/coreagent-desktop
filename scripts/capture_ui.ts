@@ -59,9 +59,11 @@ if (process.env.CORECONA_TEST_AGENT_PRESET) {
 const requireFromDesktop = createRequire(
   join(appRoot, "apps", "desktop", "package.json"),
 );
-const electronPath = requireFromDesktop("electron") as string;
 const packagedExecutable = process.env.CORECONA_APP_EXECUTABLE;
-const executablePath = packagedExecutable || electronPath;
+const executablePath =
+  packagedExecutable ||
+  (process.env.CORECONA_ELECTRON_BINARY?.trim() ||
+    (requireFromDesktop("electron") as string));
 const launchArgs = packagedExecutable
   ? [
       `--user-data-dir=${electronUserData}`,
@@ -964,7 +966,7 @@ async function assertPluginMarketPage(page: Page) {
       .locator(`[data-market-plugin="${marketDetailPackage}"]`)
       .first();
     await detailCard.waitFor({ state: "visible", timeout: 20_000 });
-    await detailCard.click();
+    await detailCard.locator("[data-market-open]").click();
     await page
       .locator(`[data-coreagent-market-detail="${marketDetailPackage}"]`)
       .waitFor({ state: "visible", timeout: 10_000 });
@@ -1017,7 +1019,7 @@ async function assertPluginMarketPage(page: Page) {
       .getByRole("button", { name: "返回插件市场", exact: true })
       .click();
   } else if ((await results.count()) > 0) {
-    await results.first().click();
+    await results.first().locator("[data-market-open]").click();
     await page
       .locator('[data-coreagent-market-detail]')
       .waitFor({ state: "visible", timeout: 10_000 });
@@ -1045,7 +1047,7 @@ async function assertPluginMarketPage(page: Page) {
       .locator(`[data-market-plugin="${marketInstallPackage}"]`)
       .first();
     await targetCard.waitFor({ state: "visible", timeout: 20_000 });
-    await targetCard.click();
+    await targetCard.locator("[data-market-open]").click();
     await page
       .locator("[data-coreagent-market-detail]")
       .waitFor({ state: "visible", timeout: 10_000 });
@@ -1606,6 +1608,37 @@ async function assertAutomationPanel(page: Page) {
   await page.keyboard.press("Backspace");
 }
 
+async function assertArmoryPage(page: Page) {
+  const entry = page
+    .locator("nav button")
+    .filter({ hasText: "专家·技能·连接器" })
+    .first();
+  await entry.waitFor({ state: "visible", timeout: 15_000 });
+  await entry.click();
+  const board = page.locator(".dsh-mcp-page").first();
+  await board.waitFor({ state: "visible", timeout: 30_000 });
+  await assertNoHorizontalOverflow(page, "armory 1440x940");
+  const tabs = await board.locator('[role="tab"]').allTextContents();
+  for (const expected of ["MCP", "Skill", "专家", "市场"]) {
+    if (!tabs.some((label) => label.includes(expected))) {
+      throw new Error(
+        `Armory page is missing ${expected} tab: ${tabs.join(", ")}`,
+      );
+    }
+  }
+  if (
+    await board
+      .locator(".dsh-mcp-star")
+      .first()
+      .isVisible()
+      .catch(() => false)
+  ) {
+    throw new Error("Armory GitHub star CTA should stay hidden");
+  }
+  await page.screenshot({ path: screenshotPath("armory") });
+  console.log(screenshotPath("armory"));
+}
+
 function readPersistedSettings(): string {
   const profileName = captureSafeMode ? "coreagent-safe" : "coreagent-p0";
   const paths = [
@@ -1957,9 +1990,8 @@ try {
     if (!actionOnly) {
       await assertAutomationPanel(page);
       await assertPluginMarketPage(page);
-      await assertSkillsPage(page);
+      await assertArmoryPage(page);
     }
-    await assertDirectoryPages(page);
     if (!skipFreeModels && !actionOnly) {
       await assertFreeModelsSettings(page);
     }
@@ -2002,39 +2034,18 @@ try {
     await page.screenshot({ path: screenshotPath("plugin-market-1080") });
     console.log(screenshotPath("plugin-market-1080"));
 
-    await openSidebarPanel(
-      page,
-      "coreagent-skills",
-      '[data-coreagent-page="coreagent-skills"]',
-    );
-    await waitForSkillsTerminalState(page);
-    await assertNoHorizontalOverflow(page, "skills 1080x720");
-    await page.screenshot({ path: screenshotPath("skills-1080") });
-    console.log(screenshotPath("skills-1080"));
-
-    // The skill market may already be open when returning from a wider
-    // viewport. Re-clicking the trigger would close it and leave the dialog
-    // locator waiting forever, so only click when the dialog is absent.
-    const skillMarket = page.locator("[data-coreagent-skill-market]");
-    if (!(await skillMarket.isVisible().catch(() => false))) {
-      const skillMarketTrigger = page
-        .locator('[data-skill-add-trigger="true"]')
-        .first();
-      const skillMenu = await openSkillAddMenu(page, skillMarketTrigger);
-      const browse = skillMenu.getByRole("menuitem", {
-        name: /^从 SkillHub 查找/,
-      });
-      if (!(await clickTransient(browse))) {
-        throw new Error("Unable to open the narrow-viewport skill market");
-      }
-      await skillMarket.waitFor({ state: "visible", timeout: 10_000 });
-    }
-    await assertNoHorizontalOverflow(page, "skill market 1080x720");
-    await page.screenshot({ path: screenshotPath("skill-market-1080") });
-    console.log(screenshotPath("skill-market-1080"));
-    await skillMarket
-      .getByRole("button", { name: "关闭", exact: true })
+    await page
+      .locator("nav button")
+      .filter({ hasText: "专家·技能·连接器" })
+      .first()
       .click();
+    await page
+      .locator(".dsh-mcp-page")
+      .first()
+      .waitFor({ state: "visible", timeout: 30_000 });
+    await assertNoHorizontalOverflow(page, "armory 1080x720");
+    await page.screenshot({ path: screenshotPath("armory-1080") });
+    console.log(screenshotPath("armory-1080"));
   }
 
   const persistedModelId = "coreagent-ui-verification";

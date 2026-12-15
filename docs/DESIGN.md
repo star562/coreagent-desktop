@@ -78,19 +78,24 @@ CoreAgent 不提供：
 
 插件市场不维护第二套安装器。页面通过官方 `remote.pluginMarket` 读取受信任
 目录，通过 `remote.pluginManager` 安装市场给出的固定版本，并在安装前展示
-包名、作者、版本、Registry、安装来源和 DSH 兼容性。默认目录来自
-`dsh-plugin-catalog`，其数据对应 `awesome-dsh-plugin` 社区索引。
+包名、作者、版本、Registry、安装来源和 DSH 兼容性。
 
-社区目录索引约 5.9 MB，jsDelivr 在 DSH 的 15 秒请求窗口内可能只完成部分
-下载，因此单源会在网络较慢时表现为 `The operation was aborted due to
-timeout`。CoreAgent 使用两个目录源：jsDelivr 作为主源，
-`dsh-plugin-catalog@2026.1129.29323` 的 unpkg 地址作为固定版本备用源。搜索
-失败或超时后依次尝试主备源；详情读取和安装使用本次搜索成功的索引，避免目录
-与详情来源不一致。统一的 `ensurePluginMarketSources()` 只补充缺失源并保留
-用户已有自定义索引，不使用 `setIndexes()` 清空或覆盖配置。
+社区 `dist/dsh-index.json` 已增长到约 21 MB，超过 jsDelivr 的 20 MB 单文件
+限制，国内镜像会直接返回 `403 File size exceeded`；unpkg 在慢网络下也可能
+长时间只传完部分内容。因此桌面端固定依赖
+`dsh-plugin-catalog@2026.1214.34946`，主进程通过只监听 `127.0.0.1` 的临时
+HTTP 服务发布随包索引，渲染端经安全 IPC 获取本次端口地址。默认“社区市场”
+优先搜索本地快照，失败后才依次回退到远程社区源、固定版本 unpkg 源和用户
+选择的源。
 
-成功读取的目录缓存 6 小时（`cacheTtlMs: 21600000`），降低冷启动时重复下载
-大索引的概率。插件详情中的 npm 包内文件按
+索引 URL 每次启动都会变化。统一的 `ensurePluginMarketSources()` 会移除旧的
+CoreAgent 回环地址、补充当前地址，并保留用户已有自定义索引，不使用
+`setIndexes()` 清空或覆盖配置。详情读取和安装沿用本次搜索成功的索引，避免
+目录与详情来源不一致。首次文本查询需要由官方 `dsh-plugin-market` 构建
+MiniSearch 索引，后续查询复用同一文档的内存索引。
+
+成功读取的远程目录缓存 6 小时（`cacheTtlMs: 21600000`），降低冷启动时重复
+下载大索引的概率；随包快照不依赖网络。插件详情中的 npm 包内文件按
 `unpkg -> jsDelivr -> npmmirror` 顺序尝试。备用源解决可用性问题，但不改变
 安装前展示来源、固定版本和兼容性的信任流程。
 
@@ -121,6 +126,15 @@ DSH 0.2.3 的 `readEntryDetail` 当前需要五个参数：索引 URL、包名�
 链接、路径穿越、同名覆盖和超大技能包。当前没有默认启用第三方
 `dsh-skills-manager`；如后续接入，必须先验证其版本兼容、安装边界、信任模型
 和故障隔离，不能让第三方管理插件进入安全模式。
+
+## 工作区文件与网页侧栏
+
+文件与网页能力直接复用 DSH 官方右侧栏：`ui-sidebar-files` 打开会话工作区，
+`ui-sidebar-documentpreview` 负责 Word、PowerPoint、Excel、HTML 和纯文本预览，
+`ui-sidebar-browser` 负责 HTTP(S) 页面。Browser 上游默认只对名为 `desktop` 的
+Profile 启用，CoreAgent 通过 `cordis.patch.yml` 显式开启，并把
+`ui-sidebar-browser` 纳入兼容清单校验。左侧栏底部不再重复注册“文件/浏览器”
+按钮，入口保持在右侧栏引导页和快捷键中。
 
 ## 渲染与浏览器安全
 

@@ -70,22 +70,37 @@ const executable = join(
   "MacOS",
   "CoreAgent",
 );
-const packagedBundleEntry = join(
-  extractionRoot,
-  "CoreAgent.app",
-  "Contents",
-  "Resources",
-  "app",
-  "plugins",
-  "coreagent-runtime",
-  "dist",
-  "index.js",
-);
-
 try {
   run("ditto", ["-x", "-k", archive, extractionRoot]);
+  const packagedBundleEntry = [
+    join(
+      extractionRoot,
+      "CoreAgent.app",
+      "Contents",
+      "Resources",
+      "app.asar.unpacked",
+      "plugins",
+      "coreagent-runtime",
+      "dist",
+      "index.js",
+    ),
+    join(
+      extractionRoot,
+      "CoreAgent.app",
+      "Contents",
+      "Resources",
+      "app",
+      "plugins",
+      "coreagent-runtime",
+      "dist",
+      "index.js",
+    ),
+  ].find((path) => existsSync(path));
   if (!existsSync(executable)) {
     throw new Error(`Packaged executable is missing: ${executable}`);
+  }
+  if (packagedBundleEntry === undefined) {
+    throw new Error("Packaged CoreAgent runtime bundle entry is missing");
   }
 
   for (const safeMode of [false, true]) {

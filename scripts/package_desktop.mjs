@@ -266,6 +266,15 @@ async function stageWarmPnpmStore(resourcesApp, targetPlatform) {
   const scratch = join(stagingRoot, "warm-store-project");
   mkdirSync(scratch, { recursive: true });
   const storeDir = join(resourcesApp, "vendor", "pnpm-store", "v3");
+  const cacheDir = join(resourcesApp, "vendor", "pnpm-cache");
+  const seedStore = process.env.CORECONA_SEED_PNPM_STORE?.trim();
+  if (seedStore && existsSync(seedStore)) {
+    cpSync(seedStore, storeDir, { recursive: true, force: true });
+  }
+  const seedCache = process.env.CORECONA_SEED_PNPM_CACHE?.trim();
+  if (seedCache && existsSync(seedCache)) {
+    cpSync(seedCache, cacheDir, { recursive: true, force: true });
+  }
   const install = (dependencies, extraArgs = []) => {
     writeFileSync(
       join(scratch, "package.json"),
@@ -306,7 +315,7 @@ async function stageWarmPnpmStore(resourcesApp, targetPlatform) {
           // Pin the metadata cache beside the store so it can ship with the
           // app; first launch then resolves the default graph with zero
           // registry round-trips, not just zero tarball downloads.
-          npm_config_cache_dir: join(resourcesApp, "vendor", "pnpm-cache"),
+          npm_config_cache_dir: cacheDir,
           COREPACK_ENABLE_DOWNLOAD_PROMPT: "0",
         },
       },
@@ -593,6 +602,23 @@ async function verifyPackagedRuntime(appBundle, platform = process.platform) {
   if (!existsSync(connectorReadme)) {
     throw new Error(`Packaged Connector project readme is missing: ${connectorReadme}`);
   }
+  const pluginCatalog = join(
+    resourcesApp,
+    "node_modules",
+    "dsh-plugin-catalog",
+    "index.json",
+  );
+  if (!existsSync(pluginCatalog)) {
+    throw new Error(`Packaged plugin catalogue is missing: ${pluginCatalog}`);
+  }
+  const pluginCatalogDocument = JSON.parse(readFileSync(pluginCatalog, "utf8"));
+  if (
+    pluginCatalogDocument.format !== 1 ||
+    !Array.isArray(pluginCatalogDocument.plugins) ||
+    pluginCatalogDocument.plugins.length < 1000
+  ) {
+    throw new Error("Packaged plugin catalogue is invalid");
+  }
   const pnpmCommand = join(
     resourcesApp,
     "vendor",
@@ -670,6 +696,18 @@ async function verifyPackagedRuntime(appBundle, platform = process.platform) {
     '  for (const rel of ["koffi/index.js", "koffi/src/koffi/index.js", "koffi/src/koffi/src/static.js"]) {',
     '    if (!existsSync("./node_modules/" + rel)) throw new Error("missing packaged koffi runtime file: " + rel);',
     '  }',
+    '}',
+    // LibreOffice Kit reaches restructure's ESM src files; these are runtime
+    // modules even though their directory name looks like source code.
+    `const targetPlatform = ${JSON.stringify(platform)};`,
+    'const officeEngine = targetPlatform === "win32" ? "@deepseek-ai/libreoffice-kit-win32-x64" : "@deepseek-ai/libreoffice-kit-darwin-arm64";',
+    'for (const rel of [',
+    '  "node_modules/restructure/src/EncodeStream.js",',
+    '  "node_modules/@deepseek-ai/libreoffice-kit/lib/index.js",',
+    '  "node_modules/@deepseek-ai/dsh-office-kit/lib/index.js",',
+    '  `node_modules/${officeEngine}/bin/${targetPlatform === "win32" ? "dsoffice.exe" : "dsoffice"}`,',
+    ']) {',
+    '  if (!existsSync("./" + rel)) throw new Error("missing packaged Office preview runtime file: " + rel);',
     '}',
     // Cross-built win trees carry win-only native prebuilds, so executing the
     // sandbox chain on a mac host would fail for the wrong reason; resolution

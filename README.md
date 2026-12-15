@@ -11,12 +11,16 @@ Runtime、生命周期、安全边界与安装包；聊天、会话、工作区�
 
 ## 功能概览
 
-- **插件市场**：已安装 / 发现合并在一页。发现页读取受信任社区索引，默认
-  `dsh-market` fastly 加速源，官方 `dsh-plugin-catalog` 可切换，固定版本 unpkg
-  备用；支持用户自定义市场源（只补充主备源，不删除已有自定义索引）。详情含
-  图标、README 截图画廊与大图预览；图片按 `unpkg -> jsDelivr -> npmmirror`
-  回退。安装走应用内置 pnpm（`--ignore-scripts --ignore-workspace`），写入
-  隔离 Profile 后经官方 `pluginManager.listBundles()` 复核。
+- **插件市场**：已安装 / 发现合并在一页。默认读取随包
+  `dsh-plugin-catalog@2026.1214.34946`，由主进程在 `127.0.0.1` 回环服务提供，
+  远程社区源、官方目录和自定义源按需回退；支持用户自定义市场源并保留已有索引。
+  详情含图标、README 截图画廊与大图预览；图片按
+  `unpkg -> jsDelivr -> npmmirror` 回退。安装走应用内置 pnpm
+  （`--ignore-scripts --ignore-workspace`），写入隔离 Profile 后经官方
+  `pluginManager.listBundles()` 复核。
+- **工作区文件与网页**：右侧栏原生提供“工作区文件”和“浏览器”；Word、PPT
+  经 Office Kit 转 PDF 预览，Excel 和 HTML 在应用内渲染，HTTP(S) 页面在右侧
+  栏打开。左侧底部不重复放置“文件/浏览器”按钮。
 - **专家 · 技能 · 连接器**：默认常驻 `dsh-armory`，统一承载专家、技能与
   连接器市场，界面风格与应用其余页面一致。
 - **免费搜索**：默认常驻 `dsh-free-search`，多引擎联网搜索与自动适配，
@@ -82,8 +86,8 @@ cd dist-packages && shasum -a 256 -c SHA256SUMS
   electron-builder-binaries 走上面的 npmmirror 镜像；温 store 仍走
   `registry.npmjs.org`（首次数分钟静默属正常）。
 - 温 store 随包分发，全新用户首启离线初始化 Profile，不再重复下载。
-- **Windows 旧版用户请卸载后重装新包**：旧版递归删除会跟随 junction 误删
-  安装目录真包，只有重装能恢复。
+- **Windows 旧版用户**：新版安装器会终止旧进程并清理只读属性；如果设备上
+  仍是会跟随 junction 递归删除的极旧版本，请先卸载旧版再安装。
 
 ## 仓库结构
 

@@ -439,6 +439,9 @@ function registerIpc(target: DesktopController): void {
   handle("coreagent:plugin:market-repair", () =>
     target.repairPluginMarket(),
   );
+  handle("coreagent:plugin:catalog-index", () =>
+    target.getPluginCatalogIndexUrl(),
+  );
   handle("coreagent:plugin:popularity", (packageNames) => {
     if (
       !Array.isArray(packageNames) ||

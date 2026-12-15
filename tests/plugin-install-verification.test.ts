@@ -24,7 +24,7 @@ type PluginTesting = {
       value?: Array<{ url: string }>;
     }>;
     setIndexes?(urls: string[]): Promise<{ ok: boolean }>;
-  }): Promise<string[]>;
+  }, preferences?: { activeUrl?: string; custom?: Array<{ url: string }> }, extraIndexes?: string[]): Promise<string[]>;
   searchPluginMarket(
     remote: {
       search(
@@ -34,6 +34,8 @@ type PluginTesting = {
     },
     query: unknown,
     preferredIndex?: string,
+    sources?: string[],
+    bundledIndex?: string,
   ): Promise<{ index: string; value: unknown }>;
   verifyPluginBundleResult(
     entry: { name: string },
@@ -284,8 +286,66 @@ describe("plugin market install verification", () => {
   it("uses the domestic accelerated community index and a pinned fallback", () => {
     expect(testing.marketIndexes).toEqual([
       "https://gcore.jsdelivr.net/gh/realguan/dsh-plugin-market@dist/dsh-index.json",
-      "https://unpkg.com/dsh-plugin-catalog@2026.1129.29323/index.json",
+      "https://unpkg.com/dsh-plugin-catalog@2026.1214.34946/index.json",
     ]);
+  });
+
+  it("tries the bundled local catalogue before remote indexes", async () => {
+    const calls: string[] = [];
+    const bundledIndex =
+      "http://127.0.0.1:43123/coreagent/plugin-catalog/index.json";
+    const result = await testing.searchPluginMarket(
+      {
+        async search(url) {
+          calls.push(url);
+          return { ok: true, value: { entries: [] } };
+        },
+      },
+      { text: "memory", offset: 0, limit: 50, sort: { kind: "relevance" } },
+      testing.marketIndexes[0],
+      testing.marketIndexes,
+      bundledIndex,
+    );
+    expect(calls).toEqual([bundledIndex]);
+    expect(result.index).toBe(bundledIndex);
+  });
+
+  it("registers the current bundled index without dropping custom sources", async () => {
+    const customSource = "https://plugins.example.com/index.json";
+    const staleBundledIndex =
+      "http://127.0.0.1:41000/coreagent/plugin-catalog/index.json";
+    const bundledIndex =
+      "http://127.0.0.1:43123/coreagent/plugin-catalog/index.json";
+    let configured: string[] = [];
+    const sources = await testing.ensurePluginMarketSources(
+      {
+        async listIndexes() {
+          return {
+            ok: true,
+            value: [
+              { url: customSource },
+              { url: staleBundledIndex },
+              { url: testing.marketIndexes[0] as string },
+            ],
+          };
+        },
+        async setIndexes(urls) {
+          configured = urls;
+          return { ok: true };
+        },
+      },
+      {
+        activeUrl: testing.marketIndexes[0],
+        custom: [{ url: customSource }],
+      },
+      [bundledIndex],
+    );
+    expect(sources).toEqual([
+      customSource,
+      bundledIndex,
+      ...testing.marketIndexes,
+    ]);
+    expect(configured).toEqual(sources);
   });
 
   it("falls back to the pinned index when the primary source times out", async () => {

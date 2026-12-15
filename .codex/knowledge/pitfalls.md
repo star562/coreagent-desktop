@@ -879,3 +879,55 @@
   全局 threshold/retain/retries 保持上游默认，勿乱调。
 - 诊断脚本 scripts/diag_models.mjs：读 profile/credentials，做云 1-token 与
   本地短请求探测，并扫最近会话的 model/finishReason/maxTokens（不打印密钥）。
+
+## 插件市场搜索失效与索引超限（2026-12-15）
+
+- 现象：插件发现页搜索没有结果或长时间停留在加载态。根因不是
+  `remote.pluginMarket.search(url, query)` 参数错误，而是社区
+  `dist/dsh-index.json` 已达 21,316,419 bytes，超过 jsDelivr 的 20 MB 单文件
+  限制；gcore、cdn、fastly 都返回 49 bytes 的
+  `File size exceeded the configured limit of 20 MB.`。
+- 不能把这些 403 当成“没搜到”或继续增加重试次数。unpkg 固定包同样可能很慢，
+  实测 60 秒只收到 266 KB，随后超时。
+- 修复：固定依赖 `dsh-plugin-catalog@2026.1214.34946`（8248 个插件），由
+  Electron 主进程的 `PluginCatalogServer` 在随机回环端口提供 JSON；客户端通过
+  `window.coreagent.getPluginCatalogIndexUrl()` 获取 URL，默认社区源优先用它，
+  再回退远程索引。
+- 本地端口每次启动都会变化。`ensurePluginMarketSources()` 必须按
+  `/coreagent/plugin-catalog/index.json` 清理旧回环源，不能把旧端口留在
+  `plugin-market.indexes`；同时保留用户自定义源。
+- 官方市场首次带文本查询会为该文档构建 MiniSearch，8248 条约 1.5 秒；后续查询
+  复用索引。真机结果：首屏约 1.7 秒，首次搜索约 1.8-2.3 秒，第二次约 0.75 秒
+  （含 220ms 输入防抖）。不要再通过增加全局超时或乱改压缩参数“优化”。
+- 回归：`tests/plugin-catalog-server.test.ts` 验证回环服务、格式拒绝和随包版本；
+  `tests/plugin-install-verification.test.ts` 验证本地源优先、旧端口清理和自定义
+  源保留；`scripts/probe_plugin_market.ts` 验证真实 Electron 首屏与两次搜索。
+
+## 右侧栏文件预览与浏览器入口（2026-12-15）
+
+- 文件预览不需要 CoreAgent 自建 UI：DSH 自带 `ui-sidebar-files` 和
+  `ui-sidebar-documentpreview`，Word/PPT 走 Office Kit，Excel/HTML 走原生渲染。
+- `ui-sidebar-browser` 的上游条件默认只对名为 `desktop` 的 Profile 启用；
+  CoreAgent 使用自有 Profile 名，因此必须在 `cordis.patch.yml` 显式写入
+  `disabled: false`，同时把 `ui-sidebar-browser` 纳入兼容清单。
+- Browser 在 `globalThis.dshDesktop.browser` 不存在时自动使用沙箱 iframe，不需要
+  额外开启 Electron `webview`。
+- 左侧栏底部不要重复注册“文件/浏览器”行动按钮，用户明确要求移除；入口保留在
+  右侧栏引导页和快捷键中。
+
+## 打包裁剪误删 ESM 运行时 src（2026-12-15）
+
+- 现象：开发版 DOCX/PPTX 预览正常，发布版返回 `gateway/internal`，Excel/HTML
+  正常。直接以 Electron-as-node 导入打包内 `@deepseek-ai/libreoffice-kit` 报
+  `ERR_MODULE_NOT_FOUND`，缺少 `restructure/src/EncodeStream.js`。
+- 根因：`prunePackagedTree()` 把所有名为 `src` 的目录当开发源码删除；但
+  `restructure` 的 `index.js` 是 ESM 入口，运行时直接导入 `./src/*.js`，而它的
+  `package.json` 没有把 `src/` 写进 manifest。截图里只表现为 `gateway/internal`，
+  很容易误判成 LibreOffice 或网关问题。
+- 修复：判断 `src` 是否运行时依赖时，除 manifest 文本外，还从 `main/module/
+  browser/exports` 入口做有界的相对 import/require 追踪；`package_desktop.mjs`
+  的打包自检显式断言 `restructure/src/EncodeStream.js`、Office Kit 与目标平台
+  LibreOffice 引擎文件存在。`tests/package-prune.test.ts` 增加 ESM 运行时 src
+  保留回归。
+- 验证：打包版 UI 探针显示 DOCX、PPTX 各渲染 1 页 PDF，XLSX/HTML 正常；DMG
+  `hdiutil verify` 与 SHA256SUMS 校验通过。
