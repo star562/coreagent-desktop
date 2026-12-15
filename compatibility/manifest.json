@@ -19,14 +19,15 @@
   "extensionBundle": {
     "name": "@coreagent/runtime-bundle",
     "files": {
-      "package.json": "e2ed227baa8e4691ced67c2b519088e2816ca61d08df2058929754cdb0d93809",
-      "cordis.patch.yml": "c0dd5f192baa8375716e69dfad2aa25a1ea295fbf39e0a067b834c4f99258421",
-      "dist/index.js": "704962e8182a383f1f3437da850741061c7465662bfa9af2d9c4c2718515da63",
-      "dist/client.js": "528b195d7e2a1300e87c155b2c49648efc437076181d1c0e2295185c993a5a6f"
+      "package.json": "be536fef08613545a0178171f569995c960f85c22c06324b035c300501ad3d5d",
+      "cordis.patch.yml": "5593669b3577b2e1760026e8e8c37a38d929f77f29af03c01e93cb64d71e9b42",
+      "dist/index.js": "0b285ae1bb8f286cc69cec402cde2d30ab4e688f8c3ddeb7d4683e934ea879bb",
+      "dist/client.js": "4985511a2e53be44a3e6838622e9f685302b72ec52154864d1edb21b1009a8c8"
     }
   },
   "patchTargets": [
-    "ui-brand-official"
+    "ui-brand-official",
+    "ui-sidebar-browser"
   ],
   "slots": [
     "main",

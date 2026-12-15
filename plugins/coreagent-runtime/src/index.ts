@@ -541,7 +541,7 @@ function writeHeartbeat(path: string): void {
         bundle: "@coreagent/runtime-bundle",
         pid: process.pid,
         createdAt: new Date().toISOString(),
-        version: "0.1.0-p0",
+        version: "0.0.2",
       },
       null,
       2,

@@ -1,6 +1,6 @@
 {
   "name": "@coreagent/desktop",
-  "version": "0.1.0-p0",
+  "version": "0.0.2",
   "productName": "CoreAgent",
   "description": "CoreAgent desktop workspace for local AI agents",
   "author": "CoreAgent",
@@ -23,6 +23,7 @@
     "@deepseek-ai/dsh": "0.2.3-alpha.2",
     "@deepseek-ai/dsh-tools": "0.2.3-alpha.2",
     "@deepseek-ai/dsh-typert-protocol": "0.2.3-alpha.2",
+    "dsh-plugin-catalog": "2026.1214.34946",
     "semver": "^7.8.6",
     "yaml": "^2.9.1",
     "zod": "^3.25.76"

@@ -122,4 +122,28 @@ describe("packaged tree prune", () => {
     expect(existsSync(join(ffi, "src", "koffi", "src", "abi", "index.js"))).toBe(true);
     expect(existsSync(join(plain, "src"))).toBe(false);
   });
+
+  it("keeps ESM src files imported by a package runtime entry", () => {
+    const root = mkdtempSync(join(tmpdir(), "coreagent-prune-"));
+    const structured = makePackage(root, "structured", {
+      type: "module",
+      main: "./dist/main.cjs",
+      module: "./index.js",
+      exports: {
+        import: "./index.js",
+        require: "./dist/main.cjs",
+      },
+    });
+    mkdirSync(join(structured, "src"), { recursive: true });
+    writeFileSync(
+      join(structured, "index.js"),
+      'export { EncodeStream } from "./src/EncodeStream.js";\n',
+    );
+    writeFileSync(
+      join(structured, "src", "EncodeStream.js"),
+      "export class EncodeStream {}\n",
+    );
+    prunePackagedTree(root, "darwin", true);
+    expect(existsSync(join(structured, "src", "EncodeStream.js"))).toBe(true);
+  });
 });

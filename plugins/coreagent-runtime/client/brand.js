@@ -44,23 +44,24 @@ window.__ModuleLoader__.load({
     const PANEL_ID_SKILLS = "coreagent-skills";
     const PANEL_ID_EXPERTS = "coreagent-experts";
     const PANEL_ID_CONNECTORS = "coreagent-connectors";
-    // cdn.jsdelivr.net is frequently reset from mainland China. The gcore
-    // mirror served the full community index reliably in local verification,
-    // so it is the default. The original jsDelivr endpoint stays selectable as
-    // a custom source and the official catalogue remains the trusted fallback.
+    // The community dist index is larger than jsDelivr's 20 MB file limit.
+    // These remote URLs remain selectable fallbacks; the desktop bridge serves
+    // the packaged dsh-plugin-catalog snapshot from loopback for the default.
     const MARKET_INDEX =
       "https://gcore.jsdelivr.net/gh/realguan/dsh-plugin-market@dist/dsh-index.json";
     const MARKET_FALLBACK_INDEX =
-      "https://unpkg.com/dsh-plugin-catalog@2026.1129.29323/index.json";
+      "https://unpkg.com/dsh-plugin-catalog@2026.1214.34946/index.json";
     const MARKET_OFFICIAL_INDEX =
       "https://fastly.jsdelivr.net/npm/dsh-plugin-catalog/index.json";
     const MARKET_INDEXES = [MARKET_INDEX, MARKET_FALLBACK_INDEX];
+    const BUNDLED_MARKET_INDEX_PATH =
+      "/coreagent/plugin-catalog/index.json";
     const MARKET_SOURCE_OPTIONS = [
       {
         id: "community",
         url: MARKET_INDEX,
         title: "社区市场 · 国内加速",
-        detail: "14000+ 社区插件 · gcore 加速",
+        detail: "内置插件快照 · 远程源自动回退",
       },
       {
         id: "official",
@@ -7539,6 +7540,21 @@ window.__ModuleLoader__.load({
       }
     }
 
+    function isBundledMarketIndex(value) {
+      if (typeof value !== "string") return false;
+      try {
+        const parsed = new URL(value);
+        return (
+          parsed.protocol === "http:" &&
+          (parsed.hostname === "127.0.0.1" ||
+            parsed.hostname === "localhost") &&
+          parsed.pathname === BUNDLED_MARKET_INDEX_PATH
+        );
+      } catch {
+        return false;
+      }
+    }
+
     function marketSourceList(preferences) {
       const seen = new Set();
       const rows = [...MARKET_SOURCE_OPTIONS, ...(preferences?.custom ?? [])];
@@ -7551,7 +7567,11 @@ window.__ModuleLoader__.load({
       });
     }
 
-    async function ensurePluginMarketSources(remote, preferences) {
+    async function ensurePluginMarketSources(
+      remote,
+      preferences,
+      extraIndexes = [],
+    ) {
       // Only the active source and the built-in fallback are written into the
       // DSH settings. Extra catalogue sources stay selectable in the UI without
       // making every future search read a 13k-entry document.
@@ -7560,20 +7580,37 @@ window.__ModuleLoader__.load({
         /^https?:\/\/\S+$/u.test(preferences.activeUrl)
           ? preferences.activeUrl
           : MARKET_INDEX;
-      const wanted = [...new Set([active, MARKET_FALLBACK_INDEX])];
+      const wanted = [
+        ...new Set(
+          [
+            ...extraIndexes.filter(
+              (index) =>
+                typeof index === "string" &&
+                /^https?:\/\/\S+$/u.test(index),
+            ),
+            active,
+            MARKET_FALLBACK_INDEX,
+          ],
+        ),
+      ];
       const listed = await remote.listIndexes();
       if (!listed.ok) {
         throw new Error(listed.error?.message ?? "无法读取插件目录配置");
       }
       const configured = (listed.value ?? []).map((item) => item.url);
-      const missing = wanted.filter(
-        (index) => !configured.includes(index),
+      const preserved = configured.filter(
+        (index) =>
+          !isBundledMarketIndex(index) &&
+          !wanted.includes(index),
       );
-      if (missing.length === 0) return configured;
+      const next = [...preserved, ...wanted];
+      const unchanged =
+        next.length === configured.length &&
+        next.every((index, position) => index === configured[position]);
+      if (unchanged) return configured;
       if (typeof remote.setIndexes !== "function") {
         throw new Error("当前 DSH 版本不支持插件目录备用源");
       }
-      const next = [...configured, ...missing];
       const updated = await remote.setIndexes(next);
       if (!updated.ok) {
         throw new Error(updated.error?.message ?? "无法保存插件目录配置");
@@ -7586,9 +7623,11 @@ window.__ModuleLoader__.load({
       query,
       preferredIndex = MARKET_INDEX,
       sources = MARKET_INDEXES,
+      bundledIndex = null,
     ) {
       const seen = new Set();
       const ordered = [
+        bundledIndex,
         preferredIndex,
         ...MARKET_INDEXES,
         ...sources,
@@ -9359,6 +9398,7 @@ window.__ModuleLoader__.load({
       const [moreStatus, setMoreStatus] = useState("idle");
       const [reloadKey, setReloadKey] = useState(0);
       const [repairing, setRepairing] = useState(false);
+      const warmedMarketIndexes = useRef(new Set());
       const [selected, setSelected] = useState(null);
       const [selectedVersion, setSelectedVersion] = useState("");
       const [detail, setDetail] = useState({ status: "idle" });
@@ -9371,7 +9411,8 @@ window.__ModuleLoader__.load({
         let cancelled = false;
         const text = query.trim();
         const cachedView = result !== null;
-        if (!cachedView) setStatus(text === "" ? "loading" : "searching");
+        if (text !== "") setStatus("searching");
+        else if (!cachedView) setStatus("loading");
         setError("");
         const timer = window.setTimeout(async () => {
           // Index configuration is a one-time IPC+network write. Kick it off
@@ -9414,6 +9455,27 @@ window.__ModuleLoader__.load({
               ),
             });
             setStatus("ready");
+            const answerIndex =
+              typeof answer.url === "string" ? answer.url : "";
+            if (
+              answerIndex !== "" &&
+              !warmedMarketIndexes.current.has(answerIndex)
+            ) {
+              warmedMarketIndexes.current.add(answerIndex);
+              window.setTimeout(() => {
+                void market
+                  .search({
+                    text: "coreagent-search-warmup",
+                    sort: { kind: "relevance" },
+                    offset: 0,
+                    limit: 1,
+                    fetchedAt: answer.fetchedAt,
+                  })
+                  .catch(() => {
+                    warmedMarketIndexes.current.delete(answerIndex);
+                  });
+              }, 300);
+            }
             loadPluginPopularity(answer.entries.slice(0, 40), popularity)
               .then((nextPopularity) => {
                 if (cancelled) return;
@@ -16570,8 +16632,27 @@ window.__ModuleLoader__.load({
       );
 
       const initialMarketPreferences = readMarketSourcePreferences();
+      let bundledMarketIndexPromise;
+      const bundledMarketIndex = () => {
+        if (bundledMarketIndexPromise !== undefined) {
+          return bundledMarketIndexPromise;
+        }
+        const getIndex =
+          typeof desktopBridge?.getPluginCatalogIndexUrl === "function"
+            ? desktopBridge.getPluginCatalogIndexUrl
+            : null;
+        bundledMarketIndexPromise = getIndex
+          ? Promise.resolve(getIndex())
+              .then((value) =>
+                isBundledMarketIndex(value) ? value : null,
+              )
+              .catch(() => null)
+          : Promise.resolve(null);
+        return bundledMarketIndexPromise;
+      };
       const marketFace = {
         activeIndex: initialMarketPreferences.activeUrl,
+        resolvedIndex: initialMarketPreferences.activeUrl,
         preferences: initialMarketPreferences,
         sourceConfiguration: null,
         sources: () => marketSourceList(marketFace.preferences),
@@ -16589,12 +16670,15 @@ window.__ModuleLoader__.load({
             activeUrl: url,
           };
           marketFace.activeIndex = url;
+          marketFace.resolvedIndex = url;
           writeMarketSourcePreferences(marketFace.preferences);
           const remote = ctx.remote.pluginMarket;
           if (remote) {
+            const localIndex = await bundledMarketIndex();
             await ensurePluginMarketSources(
               remote,
               marketFace.preferences,
+              localIndex === null ? [] : [localIndex],
             ).catch(() => undefined);
           }
         },
@@ -16626,6 +16710,7 @@ window.__ModuleLoader__.load({
             activeUrl: trimmed,
           };
           marketFace.activeIndex = trimmed;
+          marketFace.resolvedIndex = trimmed;
           writeMarketSourcePreferences(marketFace.preferences);
           marketFace.sourceConfiguration = null;
           await marketFace.ensure();
@@ -16645,6 +16730,7 @@ window.__ModuleLoader__.load({
             activeUrl: nextActive,
           };
           marketFace.activeIndex = nextActive;
+          marketFace.resolvedIndex = nextActive;
           writeMarketSourcePreferences(marketFace.preferences);
           const remote = ctx.remote.pluginMarket;
           if (remote && typeof remote.setIndexes === "function") {
@@ -16662,13 +16748,18 @@ window.__ModuleLoader__.load({
           const remote = ctx.remote.pluginMarket;
           if (!remote) throw new Error("插件市场服务未加载");
           if (marketFace.sourceConfiguration === null) {
-            marketFace.sourceConfiguration = ensurePluginMarketSources(
-              remote,
-              marketFace.preferences,
-            ).catch((reason) => {
-              marketFace.sourceConfiguration = null;
-              throw reason;
-            });
+            marketFace.sourceConfiguration = bundledMarketIndex()
+              .then((localIndex) =>
+                ensurePluginMarketSources(
+                  remote,
+                  marketFace.preferences,
+                  localIndex === null ? [] : [localIndex],
+                ),
+              )
+              .catch((reason) => {
+                marketFace.sourceConfiguration = null;
+                throw reason;
+              });
           }
           await marketFace.sourceConfiguration;
           return marketFace.activeIndex;
@@ -16708,17 +16799,22 @@ window.__ModuleLoader__.load({
         search: async (query) => {
           const remote = ctx.remote.pluginMarket;
           if (!remote) throw new Error("插件市场服务未加载");
-          // Index configuration is a one-time write. Kick it off in the
-          // background so the first search is not blocked behind it; the
-          // configured default index is already usable.
-          void marketFace.ensure().catch(() => undefined);
+          // The bundled catalogue must be configured before DSH will accept
+          // its loopback URL. This is a fast in-process settings read/write;
+          // a failure still falls back to the remote sources below.
+          await marketFace.ensure().catch(() => undefined);
+          const localIndex =
+            marketFace.activeIndex === MARKET_INDEX
+              ? await bundledMarketIndex()
+              : null;
           const answer = await searchPluginMarket(
             remote,
             query,
             marketFace.activeIndex,
             marketFace.sources().map((item) => item.url),
+            localIndex,
           );
-          marketFace.activeIndex = answer.index;
+          marketFace.resolvedIndex = answer.index;
           return answer.value;
         },
         detail: async (entry, version) => {
@@ -16732,7 +16828,7 @@ window.__ModuleLoader__.load({
                 remote,
                 entry,
                 version,
-                marketFace.activeIndex,
+                marketFace.resolvedIndex,
                 locale,
               ),
             })),

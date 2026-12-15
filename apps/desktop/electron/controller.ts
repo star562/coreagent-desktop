@@ -92,6 +92,7 @@ import {
   isThirdPartyPackageName,
   removeProfileBundle,
 } from "./plugin-recovery.js";
+import { PluginCatalogServer } from "./plugin-catalog-server.js";
 
 interface ProtectedBaseline {
   before: Map<string, ProtectedFileFingerprint[]>;
@@ -118,6 +119,8 @@ export class DesktopController {
   private readonly expertCatalog: ExpertCatalogService;
   private readonly connectorCatalog: ConnectorCatalogService;
   private readonly remoteImages: RemoteImageCache;
+  private readonly pluginCatalogServer: PluginCatalogServer;
+  private readonly appVersion: string;
   private readonly agentEventListeners = new Set<(event: AgentTaskEvent) => void>();
   private readonly announcedAgentTasks = new Set<string>();
   private readonly activity: ActivityItem[] = [];
@@ -130,6 +133,13 @@ export class DesktopController {
     options: DesktopControllerOptions = {},
   ) {
     this.appRoot = resolve(appRoot);
+    const manifest = JSON.parse(
+      readFileSync(join(this.appRoot, "package.json"), "utf8"),
+    ) as { version?: unknown };
+    this.appVersion =
+      typeof manifest.version === "string" && manifest.version !== ""
+        ? manifest.version
+        : "0.0.2";
     this.paths = resolveCoreAgentPaths({ flavor: options.flavor ?? "dev" });
     this.dshHomes = discoverDshHomes();
     assertIsolatedHome(this.paths.root, this.dshHomes);
@@ -148,6 +158,7 @@ export class DesktopController {
       join(this.appRoot, "plugins", "coreagent-runtime", "assets", "connectors"),
     );
     this.remoteImages = new RemoteImageCache(this.paths.root);
+    this.pluginCatalogServer = new PluginCatalogServer();
     this.removedEnvironmentKeys = listInheritedDshEnvironmentKeys();
     this.runtime = new RuntimeSupervisor({
       appRoot: this.appRoot,
@@ -1592,7 +1603,7 @@ export class DesktopController {
   async snapshot(): Promise<DashboardSnapshot> {
     const runtime = await this.runtime.status();
     return {
-      appVersion: "0.1.0-p0",
+      appVersion: this.appVersion,
       generatedAt: new Date().toISOString(),
       runtime,
       residentBundles: residentBundleStatuses(
@@ -1605,10 +1616,24 @@ export class DesktopController {
     };
   }
 
+  async getPluginCatalogIndexUrl(): Promise<string | null> {
+    try {
+      return (await this.pluginCatalogServer.start()).url;
+    } catch (error) {
+      this.addActivity(
+        "warning",
+        "内置插件目录不可用",
+        `${errorMessage(error)}；将回退到远程插件目录。`,
+      );
+      return null;
+    }
+  }
+
   async shutdown(): Promise<void> {
     await this.agents.shutdown();
     await this.connectors.shutdown();
     await this.runtime.stop();
+    await this.pluginCatalogServer.close();
   }
 
   private ensureDirectories(): void {

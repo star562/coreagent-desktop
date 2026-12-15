@@ -21,12 +21,15 @@
 - 最新界面要求精简导航：不注册“能力中心”，侧栏通过全局样式隐藏 DSH 的重复
   “更多”菜单，`conversation.input.dock` 不再注册快捷任务。旧组件代码可以保留，
   但必须保持不可达，验收时断言这些入口在 DOM 中不可见。
-- 左侧“插件市场”通过官方 `remote.pluginMarket` 读取
-  `https://cdn.jsdelivr.net/npm/dsh-plugin-catalog/index.json`，并以
-  `https://unpkg.com/dsh-plugin-catalog@2026.1129.29323/index.json` 作为固定
-  版本备用索引。主源搜索超时或失败时自动回退，详情读取和安装沿用本次成功的
-  索引。通过 `setIndexes()` 只补充缺失的主备源，保留用户自定义索引；目录成功
-  结果缓存 6 小时。安装前展示包名、作者、版本、Registry、来源和兼容性。
+- 左侧“插件市场”通过官方 `remote.pluginMarket` 搜索。桌面端固定依赖
+  `dsh-plugin-catalog@2026.1214.34946`，主进程 `PluginCatalogServer` 在
+  `127.0.0.1` 临时端口发布 `/coreagent/plugin-catalog/index.json`，渲染端经
+  `getPluginCatalogIndexUrl()` IPC 获取当前 URL。默认“社区市场”优先本地快照，
+  失败后才回退远程社区源和
+  `https://unpkg.com/dsh-plugin-catalog@2026.1214.34946/index.json`，详情读取和
+  安装沿用本次搜索成功的索引。`ensurePluginMarketSources()` 会清理上次启动遗留
+  的回环地址、补充当前地址，并保留用户自定义索引。安装前展示包名、作者、版本、
+  Registry、来源和兼容性。
   安装通过 CoreAgent 内置 `pnpm add --save-exact --ignore-scripts
   --ignore-workspace` 写入当前 Profile，不依赖系统 pnpm，也不会误识别父级源码
   workspace；随后用官方 `pluginManager.listBundles()` 复核版本、启用状态和运行
@@ -123,7 +126,11 @@
 
 ## 构建与验收
 
-- `pnpm test`：构建与 84 个单元测试。
+- `pnpm test`：构建与 42 个测试文件、285 个用例。
+- `node --import tsx scripts/probe_ui_state.ts`：验证精简导航、设置分区、右侧栏
+  “工作区文件”和“浏览器”入口，以及本地 HTTP 页面加载。
+- `node --import tsx scripts/probe_workspace_preview.ts`：验证右侧栏打开
+  DOCX、PPTX、XLSX、HTML 预览。
 - `pnpm verify:office`：实测创建并重新读取 DOCX、PPTX、XLSX，再用内置
   LibreOffice Kit 渲染 PDF。当前开发机已通过；打包版仍未内置 primary Python
   runtime，不能把开发机通过等同于所有用户机器可用。
@@ -150,21 +157,30 @@
 - `pnpm package:mac`：生成未签名 macOS arm64 发行 ZIP、DMG 和 SHA256SUMS。
 - `pnpm package:dmg`：从已验证 ZIP 单独重建 DMG。
 - `pnpm capture:ui:packaged`：校验 ZIP 后依次跑正常模式、显式安全模式、
-  Bundle 损坏自动恢复。
+  Bundle 损坏拒绝/恢复页。
 - `CORECONA_EXPECT_SAFE_MODE=1` 可期望“未请求安全模式但自动回退”的场景。
-- 当前最终产物：
-  `dist-packages/CoreAgent-mac-arm64.zip`，437,046,989 bytes，SHA-256
-  `3623bc44f4a221a82efc9b83d336e4bdf315d2037f00b5b35e038fb6c9e38c1d`；
-  `dist-packages/CoreAgent-mac-arm64.dmg`，746,301,728 bytes，SHA-256
-  `17dde4a93b92b4975e503daab871cba2388ae8eeb1ca1632459121f5e6a6c078`。
-  `dist-packages/SHA256SUMS` 同时记录 ZIP 与 DMG。
-- 当前 ZIP 已通过打包版正常模式、显式安全模式、损坏 Bundle 自动恢复验收；
-  旧全局-store Profile 副本已真实迁移到 CoreAgent 私有 store，随后安装
+- `v0.0.2` 最终产物（2026-12-15）：
+  `dist-packages/CoreAgent-mac-arm64.zip`，572,799,141 bytes，SHA-256
+  `d30813d2d869369d40770ae32e682e5df23d86cc3fe116a2761812aed0877348`；
+  `dist-packages/CoreAgent-mac-arm64.dmg`，419,221,302 bytes，SHA-256
+  `bf06ed2fdf815e82f636f676cc2b7253c3dc63911ab34dd04e780a6a9a22f1fe`；
+  `dist-packages/CoreAgent-win-x64-setup.exe`，580,588,276 bytes，SHA-256
+  `21e54afdaa7c240cf87a81534e459f1677bd4b90ff98d11260650ee333715775`。
+  `dist-packages/SHA256SUMS` 同时记录三件产物。
+- 当前 ZIP 已通过 `pnpm capture:ui:packaged` 的打包版正常模式、显式安全模式、
+  损坏 Bundle 拒绝/恢复页验收；打包版 DOCX/PPTX/XLSX/HTML 预览和右侧栏
+  浏览器探针也通过。旧全局-store Profile 副本已真实迁移到 CoreAgent 私有 store，
+  随后安装
   `@ebony-vinyl/dsh-our-free-model@2.9.2` 并通过原生设置页验收；
   在移除开发机全局 pnpm 的 PATH 后，发行 ZIP 内真实安装
   `dsh-plan-note@0.1.2` 与 `dsh-theme-jing-chiyang@1.3.0` 成功；jsDelivr
   超时后的 unpkg 目录回退、详情截图和真实安装也通过；DMG 已通过
   `hdiutil verify`。
+- 2026-12-15 真机探针验证随包目录 8248 个插件、HTTP 200，插件页首屏约 1.7 秒，
+  首次文本搜索因构建 MiniSearch 约 1.8-2.3 秒，第二次搜索约 0.75 秒。
+- 2026-12-15 工作区预览探针通过：右侧栏原生“工作区文件”可打开 DOCX、PPTX、
+  XLSX、HTML 预览；右侧栏原生“浏览器”可加载本地 HTTP 页面。左侧底部不注册
+  “文件/浏览器”按钮，避免与右侧栏入口重复。
 
 ## 发布前剩余项
 
@@ -177,3 +193,19 @@
 - 更新包 HTTPS 来源、发布者签名、SHA-256、版本回滚保护。
 - 企业策略、持久化审计、脱敏日志策略和可关闭遥测。
 - 有效真实模型 API Key 下的聊天回复验收。
+
+## 版本、发布与升级路线
+
+- 用户于 2026-12-13 确认版本递增规则，2026-12-15 确认发布 `v0.0.2`；对外版本
+  已统一为 `0.0.2`（根清单、工作区包、桌面包、运行期 Bundle、设置页快照）。
+- 当前继续保留 Agents Anywhere 和 `dsh-bridge-next`，不立即升级 DSH
+  `0.3.0-rc.1`。等 Agents Anywhere 明确支持该版本后，再连同 DSH、Cordis、
+  插件契约、模型目录、常驻 Bundle 和双平台安装包做整体升级与完整测试。
+- `v0.0.2` 已同步包清单、运行期 Bundle、连接器版本和设置页 `appVersion` 读取；
+  Electron 安装包元数据直接使用桌面包版本，后续版本继续手工递增并核对一致性。
+- 后续需要接入 GitHub Releases 自动更新：启动时自动检查，支持手动检查，
+  默认使用最新稳定版；下载后可提示安装，但安装或重启必须由用户确认。
+  更新过程要校验平台、架构、摘要和签名，失败时保留当前版本并支持回滚，
+  不得破坏会话、模型配置、凭据、插件和工作区，也不得把开发者 Key 打进包。
+- 长期需求和发布门禁记录在 `docs/ROADMAP.md`。Agents Anywhere 替换、DSH 升级和
+  自动更新代码仍待后续用户确认后实施。

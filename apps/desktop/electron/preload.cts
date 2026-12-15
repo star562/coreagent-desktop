@@ -38,6 +38,7 @@ const bridge: CoreAgentBridge = {
   stopRuntime: () => invoke("coreagent:runtime:stop"),
   restartRuntime: () => invoke("coreagent:runtime:restart"),
   repairPluginMarket: () => invoke("coreagent:plugin:market-repair"),
+  getPluginCatalogIndexUrl: () => invoke("coreagent:plugin:catalog-index"),
   startConnector: (id: string) => invoke("coreagent:connector:start", id),
   crashConnector: (id: string) => invoke("coreagent:connector:crash", id),
   restartConnector: (id: string) => invoke("coreagent:connector:restart", id),

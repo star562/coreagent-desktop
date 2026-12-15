@@ -14,7 +14,7 @@ if (process.env.CORECONA_TEST_FAIL_START === "1") {
 const server = new Server(
   {
     name: "coreagent-system-info",
-    version: "0.1.0-p0",
+    version: "0.0.2",
   },
   {
     capabilities: {

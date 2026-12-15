@@ -771,6 +771,7 @@ export interface CoreAgentBridge {
   stopRuntime(): Promise<ActionResult>;
   restartRuntime(): Promise<ActionResult>;
   repairPluginMarket(): Promise<ActionResult>;
+  getPluginCatalogIndexUrl(): Promise<string | null>;
   startConnector(id: string): Promise<ActionResult>;
   crashConnector(id: string): Promise<ActionResult>;
   restartConnector(id: string): Promise<ActionResult>;
