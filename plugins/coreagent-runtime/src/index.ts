@@ -211,6 +211,11 @@ const SKILL_COLORS = [
   "rose",
 ] as const;
 
+// DSH sends every eagerly registered MCP tool to each model request. Keep one
+// on-demand loader per connector so large connector catalogs stay below
+// provider tool-count limits such as Azure OpenAI's 128-tool cap.
+const CONNECTOR_TOOL_LOADING = "on-demand" as const;
+
 const SKILLS_CREATE_GUIDE = `# 创建技能
 
 当用户要求创建、整理或固化一个可复用技能时，先补齐以下信息：
@@ -541,7 +546,7 @@ function writeHeartbeat(path: string): void {
         bundle: "@coreagent/runtime-bundle",
         pid: process.pid,
         createdAt: new Date().toISOString(),
-        version: "0.0.2",
+        version: "0.0.3",
       },
       null,
       2,
@@ -899,7 +904,7 @@ export async function restoreExperts(
   };
 }
 
-function restoreConnectors(
+export function restoreConnectors(
   ctx: CordisContext,
   home: string,
   authorizationAttempts: Map<string, ConnectorAuthorizationAttempt>,
@@ -1074,7 +1079,7 @@ function restoreConnectors(
           env: {},
           cwd: home,
           startupTimeoutMs: 30_000,
-          toolLoading: "eager",
+          toolLoading: CONNECTOR_TOOL_LOADING,
         });
       } else {
         const url = typeof connector.url === "string" ? connector.url : "";
@@ -1096,7 +1101,7 @@ function restoreConnectors(
             ) ||
             url.includes("${credential:"),
           startupTimeoutMs: 30_000,
-          toolLoading: "eager",
+          toolLoading: CONNECTOR_TOOL_LOADING,
           ...(typeof connector.oauthCredentialKey === "string" &&
           /^mcp-client\/[a-z][a-z0-9-]*$/.test(connector.oauthCredentialKey)
             ? {

@@ -931,3 +931,17 @@
   保留回归。
 - 验证：打包版 UI 探针显示 DOCX、PPTX 各渲染 1 页 PDF，XLSX/HTML 正常；DMG
   `hdiutil verify` 与 SHA256SUMS 校验通过。
+
+## MCP 工具数量超过模型上限（2026-12-20）
+
+- 现象：安装多个 MCP 连通器后，单次模型请求传入数百个 `tools`，Azure OpenAI
+  返回 `array too long` 或超过 128 个工具上限。
+- 根因：CoreAgent 在 `restoreConnectors()` 中把 stdio 和 streamable-http
+  连通器都注册为 `toolLoading: "eager"`。DSH 会把每个连通器的全部工具都注入
+  每个模型请求；64 个连通器很容易达到 500 个以上工具。
+- 修复：所有 CoreAgent 管理的连通器统一使用 DSH 原生
+  `toolLoading: "on-demand"`。每个 MCP 服务只暴露一个
+  `mcp__<server>__load_tools`，具体工具由模型按需加载后再进入后续请求。
+  `mcpManager.list()` 的 `toolCount` 仍是服务实际提供的工具数，UI 不需要改。
+- 不要改回 `eager`。`tests/runtime-bundle.test.ts` 已覆盖 stdio 和
+  streamable-http 两种连通器，强制断言 `toolLoading === "on-demand"`。

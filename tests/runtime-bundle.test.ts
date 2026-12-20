@@ -13,6 +13,7 @@ import { describe, expect, it } from "vitest";
 import {
   ensureDefaultWorkspace,
   registerSkillCreator,
+  restoreConnectors,
   restoreExperts,
 } from "../plugins/coreagent-runtime/src/index.js";
 
@@ -110,6 +111,70 @@ describe("CoreAgent runtime bundle", () => {
     expect(content).toContain('name: "weekly-brief"');
     expect(content).toContain('  icon: "document"');
     expect(content).toContain('  color: "blue"');
+  });
+
+  it("registers every MCP connector with on-demand tool loading", () => {
+    const home = mkdtempSync(join(tmpdir(), "coreagent-connectors-"));
+    const registrations: Array<{
+      name: string;
+      entry: { toolLoading?: string };
+    }> = [];
+    const ctx = {
+      logger: () => undefined,
+      mcpManager: {
+        register(name: string, entry: { toolLoading?: string }) {
+          registrations.push({ name, entry });
+          return () => undefined;
+        },
+        list: () => [],
+      },
+      effect(callback: () => () => void) {
+        return callback();
+      },
+    };
+
+    try {
+      const coreagentDir = join(home, "coreagent");
+      mkdirSync(coreagentDir, { recursive: true });
+      writeFileSync(
+        join(coreagentDir, "connectors.json"),
+        JSON.stringify({
+          connectors: [
+            {
+              id: "local",
+              name: "Local",
+              serverName: "local-server",
+              transport: "stdio",
+              command: "node",
+              args: ["server.js"],
+              enabled: true,
+            },
+            {
+              id: "remote",
+              name: "Remote",
+              serverName: "remote-server",
+              transport: "streamable-http",
+              url: "https://example.com/mcp",
+              enabled: true,
+            },
+          ],
+        }),
+      );
+
+      const stop = restoreConnectors(ctx as never, home, new Map());
+      try {
+        expect(registrations).toHaveLength(2);
+        expect(
+          registrations.every(
+            (registration) => registration.entry.toolLoading === "on-demand",
+          ),
+        ).toBe(true);
+      } finally {
+        stop();
+      }
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 });
 

@@ -1915,9 +1915,28 @@ async function assertFreeModelsSettings(page: Page) {
     name: "我已阅读并了解",
     exact: true,
   });
-  if (await disclaimer.isVisible().catch(() => false)) {
+  if (
+    await disclaimer
+      .waitFor({ state: "visible", timeout: 4_000 })
+      .then(() => true)
+      .catch(() => false)
+  ) {
     await disclaimer.click();
     await disclaimer.waitFor({ state: "hidden", timeout: 10_000 });
+  }
+  const announcement = page.getByRole("button", {
+    name: /^(稍后再说|Later)$/,
+  });
+  if (
+    await announcement
+      .waitFor({ state: "visible", timeout: 4_000 })
+      .then(() => true)
+      .catch(() => false)
+  ) {
+    await announcement.click();
+    await announcement
+      .waitFor({ state: "hidden", timeout: 10_000 })
+      .catch(() => undefined);
   }
   await assertNoHorizontalOverflow(page, "Our Free Model native 1440x940");
   await page.screenshot({ path: screenshotPath("free-models-native") });

@@ -167,6 +167,22 @@
   `dist-packages/CoreAgent-win-x64-setup.exe`，580,588,276 bytes，SHA-256
   `21e54afdaa7c240cf87a81534e459f1677bd4b90ff98d11260650ee333715775`。
   `dist-packages/SHA256SUMS` 同时记录三件产物。
+- `v0.0.3` 最终产物（2026-12-20）：
+  `dist-packages/CoreAgent-mac-arm64.zip`，573,465,561 bytes，SHA-256
+  `235b00b3095fe27f438a88ffc2e803dc0a82f619b01ed3ee2ed72be950db9d94`；
+  `dist-packages/CoreAgent-mac-arm64.dmg`，419,543,452 bytes，SHA-256
+  `65df728bc9de387967d73064931fd310739f8c8d8f3b699f76867c481e881e`；
+  `dist-packages/CoreAgent-win-x64-setup.exe`，581,297,214 bytes，SHA-256
+  `24631e256bbd7dd1c5d8b985675fbc0ee68484e9d1ed2c685ac658423bb76815`。
+  `dist-packages/SHA256SUMS` 同时记录三件产物。
+- `v0.0.3` 修复 CoreAgent 管理的 MCP 连通器全部以 `toolLoading: "eager"`
+  注入模型请求的问题，统一改为 DSH 原生 `on-demand`；每个连通器只暴露
+  `mcp__<server>__load_tools`，避免 593 个工具触发 Azure OpenAI 128 工具上限。
+  同步根清单、工作区包、桌面包、运行期 Bundle、连接器和设置页版本，并把
+  Electron 开发依赖与 `pnpm-lock.yaml` 固定为 `44.11.5`。
+  `pnpm test` 42 个测试文件、286 个用例通过；`pnpm capture:ui:packaged`
+  正常模式、安全模式、损坏 Bundle 恢复页验收通过；DMG `hdiutil verify`、
+  ZIP/EXE 结构与 `SHA256SUMS` 校验通过。
 - 当前 ZIP 已通过 `pnpm capture:ui:packaged` 的打包版正常模式、显式安全模式、
   损坏 Bundle 拒绝/恢复页验收；打包版 DOCX/PPTX/XLSX/HTML 预览和右侧栏
   浏览器探针也通过。旧全局-store Profile 副本已真实迁移到 CoreAgent 私有 store，
@@ -196,13 +212,15 @@
 
 ## 版本、发布与升级路线
 
-- 用户于 2026-12-13 确认版本递增规则，2026-12-15 确认发布 `v0.0.2`；对外版本
-  已统一为 `0.0.2`（根清单、工作区包、桌面包、运行期 Bundle、设置页快照）。
+- 用户于 2026-12-13 确认版本递增规则，2026-12-15 确认发布 `v0.0.2`，
+  2026-12-20 确认发布 `v0.0.3`；对外版本已统一为 `0.0.3`（根清单、
+  工作区包、桌面包、运行期 Bundle、连接器、设置页快照）。
 - 当前继续保留 Agents Anywhere 和 `dsh-bridge-next`，不立即升级 DSH
   `0.3.0-rc.1`。等 Agents Anywhere 明确支持该版本后，再连同 DSH、Cordis、
   插件契约、模型目录、常驻 Bundle 和双平台安装包做整体升级与完整测试。
 - `v0.0.2` 已同步包清单、运行期 Bundle、连接器版本和设置页 `appVersion` 读取；
-  Electron 安装包元数据直接使用桌面包版本，后续版本继续手工递增并核对一致性。
+  `v0.0.3` 继续同步全部版本来源并固定 Electron `44.11.5` 与锁文件。Electron
+  安装包元数据直接使用桌面包版本，后续版本继续手工递增并核对一致性。
 - 后续需要接入 GitHub Releases 自动更新：启动时自动检查，支持手动检查，
   默认使用最新稳定版；下载后可提示安装，但安装或重启必须由用户确认。
   更新过程要校验平台、架构、摘要和签名，失败时保留当前版本并支持回滚，
