@@ -23,6 +23,7 @@ import {
   StartAgentTaskSchema,
 } from "@coreagent/contracts";
 import {
+  buildRuntimeChildSearchPath,
   createIsolatedRuntimeEnvironment,
   isPathWithin,
   type CoreAgentPaths,
@@ -42,7 +43,7 @@ import {
   renameSync,
   writeFileSync,
 } from "node:fs";
-import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { Readable, Writable } from "node:stream";
 import { parseDocument } from "yaml";
 
@@ -287,21 +288,23 @@ export function prepareCoreAgentAgentProfile(
   return profileDir;
 }
 
-export function buildAgentLaunch(options: AgentSessionOptions): AgentLaunchCommand {
+export function buildAgentLaunch(
+  options: AgentSessionOptions,
+  platform: NodeJS.Platform = process.platform,
+): AgentLaunchCommand {
   const binaryPath = resolveLocalDshEntry(options.appRoot);
-  const binary = resolveLocalNodeBinary(options.appRoot);
+  const binary = resolveLocalNodeBinary(options.appRoot, platform);
   const env = createIsolatedRuntimeEnvironment(options.paths);
-  // Mirror buildRuntimeLaunch: the ACP runtime may spawn node/npm/pnpm
-  // children, which must resolve to the bundled tools on every platform.
+  // Mirror buildRuntimeLaunch: keep the pinned pnpm first, preserve the host
+  // Node/npm environment, and use bundled Node only as the final fallback.
   const pathKey =
     Object.keys(env).find((key) => key.toLowerCase() === "path") ?? "PATH";
-  env[pathKey] = [
-    dirname(binary),
-    join(options.appRoot, "vendor", "pnpm", "bin"),
-    env[pathKey],
-  ]
-    .filter((value): value is string => typeof value === "string" && value !== "")
-    .join(delimiter);
+  env[pathKey] = buildRuntimeChildSearchPath({
+    basePath: env[pathKey],
+    pnpmBin: join(options.appRoot, "vendor", "pnpm", "bin"),
+    bundledNodeBin: dirname(binary),
+    platform,
+  });
   return {
     binary,
     binaryPath,

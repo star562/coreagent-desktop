@@ -99,10 +99,9 @@ describe("runtime launcher", () => {
     );
     expect(launch.args).toContain("--no-open");
     expect(launch.env.DSH_HOME).toBe(paths.root);
-    expect(launch.env.PATH?.split(delimiter).slice(0, 2)).toEqual([
-      join(appRoot, "vendor", "node", "bin"),
-      join(appRoot, "vendor", "pnpm", "bin"),
-    ]);
+    const entries = launch.env.PATH?.split(delimiter) ?? [];
+    expect(entries[0]).toBe(join(appRoot, "vendor", "pnpm", "bin"));
+    expect(entries.at(-1)).toBe(join(appRoot, "vendor", "node", "bin"));
   });
 
   it("materializes an ordered profile with the local CoreAgent and remote-control bundles", () => {

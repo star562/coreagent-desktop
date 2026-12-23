@@ -70,12 +70,17 @@
 
 ## Runtime 与数据边界
 
-- Runtime 使用项目内 `vendor/node`，DSH 只从应用依赖图解析，不使用 PATH 中的
-  全局 `dsh` 或全局 Node。
-- Runtime PATH 同时优先加入 `vendor/node/bin` 与 `vendor/pnpm/bin`。打包脚本
-  复制固定 `pnpm@9.15.0`，并生成无扩展名的 `pnpm`/`pnpx` 可执行入口；原始 npm
-  包只有 `.cjs`，POSIX 的 `spawn("pnpm")` 不会自动解析扩展名。打包自检必须
-  只使用内置 Node 和 pnpm 目录，不能把开发机全局 pnpm 留在 PATH 中。
+- Runtime 进程使用项目内 `vendor/node`（asar 包内为 Electron-as-node），DSH 只从
+  应用依赖图解析，不依赖 PATH 中的全局 `dsh` 或全局 Node。
+- 子进程 PATH 的固定顺序是：`vendor/pnpm/bin` 最前、用户本机原 PATH
+  居中、`vendor/node/bin` 最后兜底。这样真实 Node/npm 会覆盖内置 npm
+  兼容 shim，而 DSH 插件管理器仍命中固定 `pnpm@9.15.0`。
+- 打包脚本为 pnpm 生成专用启动封装，由它直接调用随包 Node，并仅在 pnpm
+  子进程内设置私有 store/cache、registry 与 offline 参数；不要在 Runtime
+  总环境注入 `npm_config_*`，否则终端里的真实 npm 会被覆盖 `.npmrc`。
+- 打包版从 Finder 启动且当前 PATH 无 npm 时，会以无交互方式读取用户 login
+  shell 的 PATH；只在 npm 缺失时探测，并与首屏加载并行，成功前不得创建
+  Runtime。
 - 开发数据目录为 `CoreAgent-Dev`，打包版为系统用户数据目录下的 `CoreAgent`。
 - 默认仅监听 `127.0.0.1`，一次性认证 token 仅由 Electron 主进程持有，加载后从
   窗口 URL 清除。

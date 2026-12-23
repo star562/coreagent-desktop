@@ -218,8 +218,13 @@ export async function runNpmCompat(argv, options = {}) {
   if (request === null) {
     return {
       stdout: "",
-      stderr:
-        "CoreAgent npm compatibility command supports --version and registry view queries only.\n",
+      stderr: [
+        "未检测到本机 npm，无法执行 npm install、npm run 等完整命令。",
+        "请先安装 Node.js（包含 npm），并确认 Node.js 的安装目录已经加入 PATH，然后重新打开 CoreAgent。",
+        "macOS/Linux 可在系统终端执行 `which npm` 检查；Windows 可执行 `where npm` 检查。",
+        "CoreAgent 内置 npm 仅用于插件市场的版本查询。",
+        "",
+      ].join("\n"),
       code: 1,
     };
   }

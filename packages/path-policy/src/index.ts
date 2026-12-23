@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, relative, resolve, sep } from "node:path";
+import { join, posix, relative, resolve, win32 } from "node:path";
 
 export type CoreAgentFlavor = "dev" | "production";
 
@@ -31,8 +31,76 @@ export interface PathPolicyOptions {
   flavor?: CoreAgentFlavor;
 }
 
+export interface RuntimeChildSearchPathOptions {
+  basePath?: string;
+  pnpmBin: string;
+  bundledNodeBin: string;
+  platform?: NodeJS.Platform;
+}
+
 const CREDENTIAL_ENV_PATTERN =
   /(?:API_KEY|ACCESS_TOKEN|AUTH_TOKEN|SESSION_TOKEN|BEARER|CLIENT_SECRET|SECRET_ACCESS_KEY|ACCESS_KEY_ID|PASSWORD|PRIVATE_KEY)$/i;
+
+function pathEntryText(entry: string): string {
+  let value = entry.trim();
+  if (
+    value.length >= 2 &&
+    value.startsWith('"') &&
+    value.endsWith('"')
+  ) {
+    value = value.slice(1, -1).trim();
+  }
+  return value;
+}
+
+function pathEntryIdentity(entry: string, platform: NodeJS.Platform): string {
+  const value = pathEntryText(entry);
+  if (platform !== "win32") {
+    const withoutTrailingSeparators = value.replace(/\/+$/u, "");
+    return withoutTrailingSeparators === "" ? value : withoutTrailingSeparators;
+  }
+
+  const normalized = value.replaceAll("/", "\\").toLowerCase();
+  // Preserve drive roots while collapsing `C:`, `C:\\\\`, and `C:/` to the
+  // same comparison key. The original PATH entry is never rewritten.
+  if (/^[a-z]:\\+$/u.test(normalized)) return `${normalized.slice(0, 2)}\\`;
+  const withoutTrailingSeparators = normalized.replace(/\\+$/u, "");
+  return withoutTrailingSeparators === "" ? normalized : withoutTrailingSeparators;
+}
+
+/**
+ * Keep CoreAgent's pinned pnpm first while letting a real Node/npm install
+ * win over the bundled compatibility shim. The bundled node directory stays
+ * at the end as a fallback and for shell scripts that only call `node`.
+ */
+export function buildRuntimeChildSearchPath(
+  options: RuntimeChildSearchPathOptions,
+): string {
+  const platform = options.platform ?? process.platform;
+  const pathDelimiter = platform === "win32" ? ";" : ":";
+  const bundledNodeIdentity = pathEntryIdentity(
+    options.bundledNodeBin,
+    platform,
+  );
+  const inherited = (options.basePath ?? "")
+    .split(pathDelimiter)
+    .filter((entry) => pathEntryText(entry) !== "")
+    .filter(
+      (entry) => pathEntryIdentity(entry, platform) !== bundledNodeIdentity,
+    );
+  const seen = new Set<string>();
+  const ordered = [
+    options.pnpmBin,
+    ...inherited,
+    options.bundledNodeBin,
+  ].filter((entry) => {
+    const identity = pathEntryIdentity(entry, platform);
+    if (seen.has(identity)) return false;
+    seen.add(identity);
+    return true;
+  });
+  return ordered.join(pathDelimiter);
+}
 
 export function resolveCoreAgentPaths(options: PathPolicyOptions = {}): CoreAgentPaths {
   const env = options.env ?? process.env;
@@ -76,7 +144,8 @@ export function discoverDshHomes(
 }
 
 function comparablePath(value: string, platform: NodeJS.Platform): string {
-  const normalized = resolve(value);
+  const pathApi = platform === "win32" ? win32 : posix;
+  const normalized = pathApi.resolve(value);
   return platform === "win32" ? normalized.toLowerCase() : normalized;
 }
 
@@ -85,9 +154,17 @@ export function isPathWithin(
   parent: string,
   platform: NodeJS.Platform = process.platform,
 ): boolean {
+  const pathApi = platform === "win32" ? win32 : posix;
   const child = comparablePath(candidate, platform);
   const root = comparablePath(parent, platform);
-  return child === root || child.startsWith(`${root}${sep}`);
+  if (child === root) return true;
+  const rel = pathApi.relative(root, child);
+  return (
+    rel !== "" &&
+    rel !== ".." &&
+    !rel.startsWith(`..${pathApi.sep}`) &&
+    !pathApi.isAbsolute(rel)
+  );
 }
 
 export function assertIsolatedHome(
@@ -122,26 +199,27 @@ export function createIsolatedRuntimeEnvironment(
       ([key]) => !key.startsWith("DSH_") && !CREDENTIAL_ENV_PATTERN.test(key),
     ),
   );
+  const pathKey =
+    Object.keys(scrubbed).find((key) => key.toLowerCase() === "path") ?? "PATH";
+  const inheritedPath = scrubbed[pathKey];
+  for (const key of Object.keys(scrubbed)) {
+    if (key.toLowerCase() === "path") delete scrubbed[key];
+  }
 
   return {
     ...scrubbed,
+    ...(inheritedPath === undefined ? {} : { [pathKey]: inheritedPath }),
     DSH_HOME: paths.root,
     DSH_PERMISSION_MODE: "workspace-write",
     DSH_TELEMETRY_DISABLED: "1",
     CORECONA_HOME: paths.root,
     CORECONA_WORKSPACE: paths.workspace,
     NO_COLOR: "1",
-    // The harness plugin manager spawns pnpm inside the Runtime (uninstall /
-    // upstream install). Without the private store config it resolves the
-    // user-level global store and refuses with ERR_PNPM_UNEXPECTED_STORE
-    // because the profile node_modules was linked from CoreAgent's store.
-    // Mirror profile-installer's pnpm env so both paths agree.
+    // The bundled pnpm wrapper applies CoreAgent's private store and cache
+    // settings only to pnpm. Keeping npm_config_* out of the Runtime
+    // environment lets a real npm in the integrated terminal honor its own
+    // .npmrc, registry mirror, cache, and offline preferences.
     PNPM_HOME: join(paths.root, "pnpm-home"),
-    npm_config_store_dir: join(paths.root, "pnpm-home", "store", "v3"),
-    npm_config_cache_dir: join(paths.root, "pnpm-home", "cache"),
-    npm_config_registry: "https://registry.npmjs.org",
-    npm_config_prefer_offline: "true",
-    npm_config_confirm_modules_purge: "false",
     COREPACK_ENABLE_DOWNLOAD_PROMPT: "0",
   };
 }

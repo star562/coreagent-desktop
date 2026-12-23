@@ -945,3 +945,19 @@
   `mcpManager.list()` 的 `toolCount` 仍是服务实际提供的工具数，UI 不需要改。
 - 不要改回 `eager`。`tests/runtime-bundle.test.ts` 已覆盖 stdio 和
   streamable-http 两种连通器，强制断言 `toolLoading === "on-demand"`。
+
+## 内置终端 npm 被兼容 shim 覆盖（2026-12-22）
+
+- 现象：在 CoreAgent 内置终端执行 `npm install && npm run build`，报
+  `CoreAgent npm compatibility command supports --version and registry view queries only.`
+- 根因：Runtime 把 `vendor/node/bin` 放到 PATH 最前；该目录里的 `npm` 只是
+  插件市场版本查询用的 shim，且 `createIsolatedRuntimeEnvironment()` 还把
+  `npm_config_registry/cache/store/prefer_offline` 注入整个 Runtime，
+  会一起污染真实 npm。
+- 修复：PATH 改为 `vendor/pnpm/bin -> 用户原 PATH -> vendor/node/bin`；
+  `npm_config_*` 从 Runtime 总环境移除，改由 pnpm 专用启动封装只在 pnpm
+  子进程内注入；真实 npm 现在按用户自己的 `.npmrc` 和镜像配置运行。
+- 打包版从 Finder 启动可能只有最小 PATH，因此仅在当前 PATH 找不到 npm 时，
+  以 5 秒总超时探测 `zsh/bash/sh/fish` 的 login PATH；探测与首屏加载并行。
+  仍找不到时保留随包 npm shim，但对 `npm install/run` 输出明确的 Node/npm
+  安装与 PATH 配置指引，不再只报兼容命令限制。
