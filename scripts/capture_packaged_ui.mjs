@@ -12,15 +12,15 @@ import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 
 const appRoot = resolve(import.meta.dirname, "..");
-const archive = join(appRoot, "dist-packages", "CoreAgent-mac-arm64.zip");
+const dmg = join(appRoot, "dist-packages", "CoreAgent-mac-arm64.dmg");
 const checksumFile = join(appRoot, "dist-packages", "SHA256SUMS");
 
 if (process.platform !== "darwin" || process.arch !== "arm64") {
   throw new Error("Packaged UI acceptance currently requires macOS arm64");
 }
-if (!existsSync(archive) || !existsSync(checksumFile)) {
+if (!existsSync(dmg) || !existsSync(checksumFile)) {
   throw new Error(
-    "Packaged archive or SHA256SUMS is missing; run `pnpm package:mac` first",
+    "Packaged DMG or SHA256SUMS is missing; run `pnpm package:mac` first",
   );
 }
 
@@ -29,7 +29,7 @@ function expectedDigest() {
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter(Boolean);
-  const archiveName = basename(archive);
+  const archiveName = basename(dmg);
   for (const line of lines) {
     const match = /^([a-f0-9]{64})\s+\*?(.+)$/i.exec(line);
     if (match?.[2] === archiveName) return match[1].toLowerCase();
@@ -55,14 +55,15 @@ function run(command, args, env = process.env, allowFailure = false) {
 }
 
 const expected = expectedDigest();
-const actual = await sha256(archive);
+const actual = await sha256(dmg);
 if (actual !== expected) {
   throw new Error(
-    `Packaged archive checksum mismatch: expected ${expected}, got ${actual}`,
+    `Packaged DMG checksum mismatch: expected ${expected}, got ${actual}`,
   );
 }
 
 const extractionRoot = mkdtempSync(join(tmpdir(), "coreagent-packaged-ui-"));
+const mountRoot = mkdtempSync(join(tmpdir(), "coreagent-dmg-mount-"));
 const executable = join(
   extractionRoot,
   "CoreAgent.app",
@@ -70,8 +71,21 @@ const executable = join(
   "MacOS",
   "CoreAgent",
 );
+let mounted = false;
 try {
-  run("ditto", ["-x", "-k", archive, extractionRoot]);
+  run("hdiutil", [
+    "attach",
+    "-readonly",
+    "-nobrowse",
+    "-mountpoint",
+    mountRoot,
+    dmg,
+  ]);
+  mounted = true;
+  run("ditto", [
+    join(mountRoot, "CoreAgent.app"),
+    join(extractionRoot, "CoreAgent.app"),
+  ]);
   const packagedBundleEntry = [
     join(
       extractionRoot,
@@ -130,5 +144,9 @@ try {
   console.log("packaged-fail-closed-ok");
   console.log(`packaged-ui-acceptance-ok ${actual}`);
 } finally {
+  if (mounted) {
+    run("hdiutil", ["detach", mountRoot, "-force"], process.env, true);
+  }
+  rmSync(mountRoot, { recursive: true, force: true });
   rmSync(extractionRoot, { recursive: true, force: true });
 }

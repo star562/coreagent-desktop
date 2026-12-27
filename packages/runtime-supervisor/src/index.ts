@@ -16,21 +16,54 @@ import {
   realpathSync,
   readlinkSync,
   rmdirSync,
+  statSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import type { BigIntStats } from "node:fs";
 import { createRequire } from "node:module";
 import { createConnection } from "node:net";
 import { basename, delimiter, dirname, join, relative, resolve } from "node:path";
 import type { Readable } from "node:stream";
-import { Document, parseDocument } from "yaml";
+import {
+  Document,
+  isMap as isYamlMap,
+  isSeq as isYamlSeq,
+  parseDocument,
+  type YAMLMap,
+} from "yaml";
 import { createIsolatedRuntimeEnvironment, type CoreAgentPaths } from "@coreagent/path-policy";
 import type {
   RuntimeCompatibility,
   RuntimeState,
   RuntimeStatus,
 } from "@coreagent/contracts";
+import {
+  fetchOpenAiCompatibleModel,
+  migrateLegacyCoreAgentModelConfig,
+  normalizeOpenAiModel,
+  parseOpenAiModelListing,
+  upsertOpenAiCompatibleProviderConfig,
+  writeCredentialRef,
+} from "./local-model-config.js";
+import { startupTrace, traceAsync, traceSync } from "./startup-trace.js";
+
+export {
+  fetchOpenAiCompatibleModel,
+  migrateLegacyCoreAgentModelConfig,
+  normalizeOpenAiModel,
+  parseOpenAiModelListing,
+  upsertOpenAiCompatibleProviderConfig,
+  writeCredentialRef,
+};
+export type {
+  FetchOpenAiCompatibleModelOptions,
+  NormalizedOpenAiModel,
+  OpenAiCompatibleModelProbe,
+  UpsertOpenAiProviderConfigInput,
+  UpsertOpenAiProviderConfigResult,
+} from "./local-model-config.js";
 
 export const CORE_AGENT_PROFILE_NAME = "coreagent-p0";
 
@@ -42,137 +75,154 @@ export const CORE_AGENT_PROFILE_NAME = "coreagent-p0";
  * Profile on the exact copies this CoreAgent build was tested against.
  */
 export const PROFILE_PEER_OVERRIDES = {
-  "@deepseek-ai/cordis": "4.2.0-alpha.1",
-  "@deepseek-ai/dsh-hmr": "0.2.3-alpha.2",
-  "@deepseek-ai/cordis-plugin-include": "1.2.0-alpha.1",
-  "@deepseek-ai/cordis-plugin-loader": "1.2.0-alpha.1",
-  "@deepseek-ai/cordis-plugin-timer": "1.3.0-alpha.1",
-  "@deepseek-ai/dsh-acp-app": "0.2.3-alpha.2",
+  "@deepseek-ai/cordis": "4.2.1",
+  "@deepseek-ai/dsh-hmr": "0.3.0-rc.4",
+  "@deepseek-ai/cordis-plugin-include": "1.2.1",
+  "@deepseek-ai/cordis-plugin-loader": "1.2.1",
+  "@deepseek-ai/cordis-plugin-timer": "1.3.1",
+  "@deepseek-ai/dsh-acp-app": "0.3.0-rc.4",
   // WorkBuddy imports these through wide peer ranges. They are not listed as
   // dependencies of the bundled DSH package, so the manifest-derived guard
   // below cannot discover them on its own.
-  "@deepseek-ai/dsh-agent": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-agent-loop": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-agent-instructions": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-agent-tool-presentation": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-app-boot": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-attachment": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-base": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-brand": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-client-ui-agent-preset": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-client-ui-cordis": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-cmdline": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-command-compact": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-command-goal": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-commands": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-compaction-basic": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-compaction-tool-result-pruner": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-cordis-client-runner": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-experimental-inspector-profile": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-fs-local": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-goal": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-goal-round-driver": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-headless": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-home-paths": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-jobs-local": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-launch-environment": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-mcp-client": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-official-bundles": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-persona": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-plan-mode": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-pwsh-local": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-pwsh-sandbox": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-schedule": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-sdk-app": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-sdk-minimal": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-session-persistence-sqlite": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-session-projection": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-session-reference": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-skill": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-skill-filesystem": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-skill-office": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-tool-workspace-dependencies": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-terminal": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-terminal-bash": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-time-context": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-tmux-context": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-token-meter": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-tool-ask-user": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-tool-bash": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-tool-bash-persistent": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-tool-cordis": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-tool-present": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-tool-fs": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-tool-fs-search": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-tool-goal": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-tool-jobs": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-tool-pwsh": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-tool-pwsh-persistent": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-tool-schedule": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-tool-skill": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-tool-str-replace-editor": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-tool-subagent": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-tool-subagent-control": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-tool-todo": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-tool-web": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-tool-workflow": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-web-app": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-workflow-ptc": "0.2.3-alpha.2",
-  "@deepseek-ai/schemastery": "3.20.0-alpha.1",
-  "@deepseek-ai/dsh-http-proxy": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-mcp-resources": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-plugin-manager": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-atomic-write": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-agent-preset": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-experimental-voice-input-bundle": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-experimental-auto-review": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-experimental-cot-translation-bundle": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-experimental-badge-skill-bundle": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-experimental-ralph-bundle": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-experimental-session-titles-bundle": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-experimental-terminal-bundle": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-experimental-liveshare": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-experimental-session-search": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-experimental-tool-worktree": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-cua-bundle": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-cua-mcp": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-timeline": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-experimental-plugin-market-bundle": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-experimental-forge-bundle": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-deepseek-chat-import": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-fs": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-host-webserver": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-llm": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-llm-pi-ai": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-scope": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-session": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-session-persistence": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-settings": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-typert-protocol": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-util-crypto": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-util-values": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-agent": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-agent-loop": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-agent-instructions": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-agent-tool-presentation": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-app-boot": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-attachment": "0.3.0-rc.4",
+  // The Agents Anywhere agent bridge imports these at runtime; pin them so
+  // wide community peer ranges cannot drift the profile onto older copies.
+  "@deepseek-ai/dsh-client-connection": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-jobs": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-permission-presets": "0.3.0-rc.4",
+  // New 0.3.0 internals on the bundled DSH manifest.
+  "@deepseek-ai/dsh-sdk-preset": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-latest-reminder": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-read-aloud-bundle": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-client-ui-exec-host": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-session-auto-resume": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-client-ui-connectors": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-office-frame-forwarding-bundle": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-base": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-brand": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-client-ui-agent-preset": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-client-ui-cordis": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-cmdline": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-command-compact": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-command-goal": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-commands": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-compaction-basic": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-compaction-tool-result-pruner": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-cordis-client-runner": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-experimental-inspector-profile": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-fs-local": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-goal": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-goal-round-driver": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-headless": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-home-paths": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-jobs-local": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-launch-environment": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-mcp-client": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-official-bundles": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-persona": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-plan-mode": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-pwsh-local": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-pwsh-sandbox": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-schedule": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-sdk-app": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-sdk-minimal": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-session-persistence-sqlite": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-session-projection": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-session-reference": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-skill": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-skill-filesystem": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-skill-office": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-tool-workspace-dependencies": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-terminal": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-terminal-bash": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-time-context": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-tmux-context": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-token-meter": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-tool-ask-user": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-tool-bash": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-tool-bash-persistent": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-tool-cordis": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-tool-present": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-tool-fs": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-tool-fs-search": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-tool-goal": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-tool-jobs": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-tool-pwsh": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-tool-pwsh-persistent": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-tool-schedule": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-tool-skill": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-tool-str-replace-editor": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-tool-subagent": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-tool-subagent-control": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-tool-todo": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-tool-web": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-tool-workflow": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-web-app": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-workflow-ptc": "0.3.0-rc.4",
+  "@deepseek-ai/schemastery": "3.20.1",
+  "@deepseek-ai/dsh-http-proxy": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-mcp-resources": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-plugin-manager": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-atomic-write": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-agent-preset": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-experimental-voice-input-bundle": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-experimental-auto-review": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-experimental-cot-translation-bundle": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-experimental-badge-skill-bundle": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-experimental-ralph-bundle": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-experimental-session-titles-bundle": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-experimental-terminal-bundle": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-experimental-liveshare": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-experimental-session-search": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-experimental-tool-worktree": "0.3.0-rc.4",
+  // 0.3.0 split the CUA bundle into the runtime, computer-use service and
+  // animation overlays; dsh-cua-bundle stopped publishing at 0.3.0-rc.1.
+  "@deepseek-ai/dsh-cua": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-computer-use": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-cua-animations": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-cua-mcp": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-timeline": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-experimental-plugin-market-bundle": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-experimental-forge-bundle": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-deepseek-chat-import": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-fs": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-host-webserver": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-llm": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-llm-pi-ai": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-scope": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-session": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-session-persistence": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-settings": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-typert-protocol": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-util-crypto": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-util-values": "0.3.0-rc.4",
   // Not on the DSH manifest, but imported by community model/provider plugins
   // that declare a wide `>=0.1.7-rc.1` peer range. Pin it to the same baseline.
-  "@deepseek-ai/dsh-credentials": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-error": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-authorization": "0.2.3-alpha.2",
+  "@deepseek-ai/dsh-credentials": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-error": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-authorization": "0.3.0-rc.4",
   // Armory declares a wide `>=0.1.5-rc.1` peer on dsh-tools; without an
   // explicit pin pnpm resolves a drifting copy into its virtual store.
-  "@deepseek-ai/dsh-tools": "0.2.3-alpha.2"
+  "@deepseek-ai/dsh-tools": "0.3.0-rc.4"
   } as const;
 
 
 export const DEFAULT_FREE_MODEL_BUNDLE = {
   name: "@ebony-vinyl/dsh-our-free-model",
-  version: "2.9.2",
-  runtimeVersion: "0.2.3-alpha.2",
+  version: "3.1.5",
+  runtimeVersion: "0.3.0-rc.4",
   timeoutMs: 600_000,
 } as const;
 
 export const DEFAULT_FREE_SEARCH_BUNDLE = {
   name: "dsh-free-search",
-  version: "0.9.88",
-  runtimeVersion: "0.2.3-alpha.2",
+  version: "1.4.5",
+  runtimeVersion: "0.3.0-rc.4",
   timeoutMs: 600_000,
 } as const;
 
@@ -181,16 +231,16 @@ export const RESIDENT_BUNDLES = [
   DEFAULT_FREE_SEARCH_BUNDLE,
   {
     name: "dsh-connect-workbuddy",
-    version: "5.35.2",
-    runtimeVersion: "0.2.3-alpha.2",
+    version: "5.43.1",
+    runtimeVersion: "0.3.0-rc.4",
     timeoutMs: 600_000,
   },
   {
     // Armory owns the expert/skill/connector boards. Pin it so a profile
     // refresh cannot drift to an unverified board implementation.
     name: "dsh-armory",
-    version: "2.5.19",
-    runtimeVersion: "0.2.3-alpha.2",
+    version: "2.5.21",
+    runtimeVersion: "0.3.0-rc.4",
     timeoutMs: 600_000,
   },
 ] as const;
@@ -203,13 +253,25 @@ const WORKBUDDY_ENTRY_ID = "dsh-connect-workbuddy";
  * DSH baseline it verified to an owner-only manifest so a later harness
  * upgrade can detect drift before resident code is loaded.
  */
-export const CORE_AGENT_DSH_BASELINE = "0.2.3-alpha.2" as const;
+export const CORE_AGENT_DSH_BASELINE = "0.3.0-rc.4" as const;
 
 const PROFILE_NAME = CORE_AGENT_PROFILE_NAME;
 const SAFE_PROFILE_NAME = "coreagent-safe";
+// Production runtimes never need the development hot-reload servers. Leaving
+// them on costs ~2s at boot (two watchers plus inspector handshakes) and makes
+// shutdown depend on SIGKILL. The generated overlay is passed via --patch so
+// the user's own cordis.patch.yml stays untouched.
+const PRODUCTION_PATCH_FILE_NAME = "coreagent-production.patch.yml";
+const PRODUCTION_PATCH_CONTENT = [
+  "- id: hmr",
+  "  disabled: true",
+  "- id: client-hmr",
+  "  disabled: true",
+  "",
+].join("\n");
 const BUNDLE_NAME = "@coreagent/runtime-bundle";
-const BRIDGE_BUNDLE_NAME = "@agents-anywhere/dsh-bridge-next";
-const BRIDGE_BUNDLE_SOURCE = "plugins/dsh-bridge-next";
+const BRIDGE_BUNDLE_NAME = "@agents-anywhere/dsh-agent-bridge";
+const BRIDGE_BUNDLE_SOURCE = "plugins/dsh-agent-bridge";
 const BASE_BUNDLE = "@deepseek-ai/dsh-base";
 const WEB_BUNDLE = "@deepseek-ai/dsh-web-app";
 export const OFFICIAL_PLUGIN_MARKET_BUNDLE =
@@ -222,6 +284,7 @@ export interface RuntimeSupervisorOptions {
   paths: CoreAgentPaths;
   workspace: string;
   allowUnverifiedDsh?: boolean;
+  extensionIntegrityVerifier?: ExtensionBundleIntegrityVerifier;
 }
 
 export interface RuntimeStartOptions {
@@ -243,7 +306,7 @@ interface HeartbeatFile {
   version: string;
 }
 
-interface CompatibilityManifest {
+export interface CompatibilityManifest {
   manifestVersion: number;
   dshVersion: string;
   cordisVersion: string;
@@ -307,31 +370,36 @@ function escapeRegExp(value: string): string {
  * row is a duplicate id and prevents the settings section from activating.
  * Remove only the automatically generated shape; user-authored config stays.
  */
-function removeLegacyDuplicateWorkBuddyEntry(patchPath: string): boolean {
-  if (!existsSync(patchPath)) return false;
-  const text = readFileSync(patchPath, "utf8");
-  const document = parseDocument(text, { prettyErrors: true });
-  if (document.errors.length > 0) return false;
-  const root = document.toJS() ?? [];
-  if (!Array.isArray(root)) return false;
+function removeLegacyDuplicateWorkBuddyRows(document: Document): boolean {
+  if (!isYamlSeq(document.contents)) return false;
+  const items = document.contents.items;
   let changed = false;
-  for (let index = root.length - 1; index >= 0; index -= 1) {
-    const entry = root[index];
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const entry = items[index];
     if (
-      isMap(entry) &&
-      entry.id === WORKBUDDY_ENTRY_ID &&
-      entry.name === WORKBUDDY_ENTRY_ID &&
-      entry.config === undefined &&
-      entry.disabled === undefined
+      isYamlMap(entry) &&
+      entry.get("id") === WORKBUDDY_ENTRY_ID &&
+      entry.get("name") === WORKBUDDY_ENTRY_ID &&
+      !entry.has("config") &&
+      !entry.has("disabled")
     ) {
       document.deleteIn([index]);
       changed = true;
     }
   }
-  if (changed) {
-    writeFileSync(patchPath, document.toString(), { mode: 0o600 });
-  }
   return changed;
+}
+
+function removeLegacyDuplicateWorkBuddyEntry(patchPath: string): boolean {
+  if (!existsSync(patchPath)) return false;
+  const text = readFileSync(patchPath, "utf8");
+  if (text.trim() === "") return false;
+  const document = parseDocument(text, { prettyErrors: true });
+  if (document.errors.length > 0) return false;
+  if (!removeLegacyDuplicateWorkBuddyRows(document)) return false;
+  writeFileSync(patchPath, document.toString(), { mode: 0o600 });
+  chmodSync(patchPath, 0o600);
+  return true;
 }
 
 function requireCompatibilityField(
@@ -416,10 +484,55 @@ export function loadCompatibilityManifest(appRoot: string): CompatibilityManifes
   return manifest as CompatibilityManifest;
 }
 
-export function verifyExtensionBundleIntegrity(
+export interface ExtensionBundleIntegrityVerifier {
+  verify(
+    appRoot: string,
+    contract: CompatibilityManifest["extensionBundle"],
+  ): string[];
+  reset(): void;
+}
+
+interface ExtensionIntegrityCacheEntry {
+  readonly fingerprints: readonly string[];
+}
+
+interface ExtensionBundleVerification {
+  failures: string[];
+  fingerprints: string[] | null;
+}
+
+function extensionIntegrityCacheKey(
   appRoot: string,
   contract: CompatibilityManifest["extensionBundle"],
-): string[] {
+): string {
+  let canonicalRoot = resolve(appRoot);
+  try {
+    canonicalRoot = realpathSync(appRoot);
+  } catch {
+    // Missing roots are reported by the verification pass below.
+  }
+  const entries = Object.entries(contract.files)
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([path, digest]) => `${path}:${digest.toLowerCase()}`);
+  return [canonicalRoot, contract.name, ...entries].join("\u0000");
+}
+
+function extensionFileFingerprint(stat: BigIntStats): string {
+  return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+}
+
+function sortedExtensionEntries(
+  contract: CompatibilityManifest["extensionBundle"],
+): Array<[string, string]> {
+  return Object.entries(contract.files).sort(([left], [right]) =>
+    left.localeCompare(right),
+  );
+}
+
+function verifyExtensionBundleFully(
+  appRoot: string,
+  contract: CompatibilityManifest["extensionBundle"],
+): ExtensionBundleVerification {
   const bundleRoot = resolve(appRoot, "plugins", "coreagent-runtime");
   const failures: string[] = [];
   if (contract.name !== BUNDLE_NAME) {
@@ -427,10 +540,10 @@ export function verifyExtensionBundleIntegrity(
       `extension bundle contract expected ${BUNDLE_NAME}, got ${contract.name}`,
     );
   }
+  const entries = sortedExtensionEntries(contract);
 
-  for (const [relativePath, expectedDigest] of Object.entries(contract.files).sort(
-    ([left], [right]) => left.localeCompare(right),
-  )) {
+  const fingerprints: string[] = [];
+  for (const [relativePath, expectedDigest] of entries) {
     const target = resolve(bundleRoot, relativePath);
     const pathFromBundle = relative(bundleRoot, target);
     if (
@@ -442,11 +555,12 @@ export function verifyExtensionBundleIntegrity(
       continue;
     }
     try {
-      const stat = lstatSync(target);
+      const stat = lstatSync(target, { bigint: true });
       if (!stat.isFile() || stat.isSymbolicLink()) {
         failures.push(`extension bundle entry is not a regular file: ${relativePath}`);
         continue;
       }
+      fingerprints.push(extensionFileFingerprint(stat));
       const actualDigest = createHash("sha256")
         .update(readFileSync(target))
         .digest("hex");
@@ -465,7 +579,92 @@ export function verifyExtensionBundleIntegrity(
       );
     }
   }
-  return failures;
+  if (failures.length > 0 || fingerprints.length !== entries.length) {
+    return { failures, fingerprints: null };
+  }
+  return { failures, fingerprints };
+}
+
+// Strict, fail-closed verification. Every call hashes every pinned file and
+// never reads or writes a cache.
+export function verifyExtensionBundleIntegrity(
+  appRoot: string,
+  contract: CompatibilityManifest["extensionBundle"],
+): string[] {
+  return verifyExtensionBundleFully(appRoot, contract).failures;
+}
+
+export function createExtensionBundleIntegrityVerifier(): ExtensionBundleIntegrityVerifier {
+  const cache = new Map<string, ExtensionIntegrityCacheEntry>();
+  return {
+    verify(appRoot, contract) {
+      const verifyStart = performance.now();
+      const bundleRoot = resolve(appRoot, "plugins", "coreagent-runtime");
+      const entries = sortedExtensionEntries(contract);
+      const cacheKey = extensionIntegrityCacheKey(appRoot, contract);
+      const cached = cache.get(cacheKey);
+      if (
+        contract.name === BUNDLE_NAME &&
+        cached !== undefined &&
+        cached.fingerprints.length === entries.length
+      ) {
+        let stillValid = true;
+        for (let index = 0; index < entries.length; index += 1) {
+          const relativePath = entries[index]![0];
+          const target = resolve(bundleRoot, relativePath);
+          const pathFromBundle = relative(bundleRoot, target);
+          if (
+            pathFromBundle === "" ||
+            pathFromBundle.startsWith("..") ||
+            resolve(bundleRoot, pathFromBundle) !== target
+          ) {
+            stillValid = false;
+            break;
+          }
+          try {
+            const stat = lstatSync(target, { bigint: true });
+            if (
+              stat.isSymbolicLink() ||
+              !stat.isFile() ||
+              extensionFileFingerprint(stat) !== cached.fingerprints[index]
+            ) {
+              stillValid = false;
+              break;
+            }
+          } catch {
+            stillValid = false;
+            break;
+          }
+        }
+        if (stillValid) {
+          startupTrace("integrity.verify", {
+            hit: "metadata-cache",
+            entries: entries.length,
+            ms: Number((performance.now() - verifyStart).toFixed(1)),
+          });
+          return [];
+        }
+      }
+      const fullStart = performance.now();
+      const verification = verifyExtensionBundleFully(appRoot, contract);
+      startupTrace("integrity.verify", {
+        hit: "full-hash",
+        entries: entries.length,
+        ms: Number((performance.now() - fullStart).toFixed(1)),
+        totalMs: Number((performance.now() - verifyStart).toFixed(1)),
+        failures: verification.failures.length,
+      });
+      if (verification.failures.length > 0 || verification.fingerprints === null) {
+        cache.delete(cacheKey);
+        return verification.failures;
+      }
+      cache.set(cacheKey, { fingerprints: verification.fingerprints });
+      return [];
+    },
+    reset() {
+      cache.clear();
+    },
+  };
 }
 
 function verifyRuntimeVersions(
@@ -527,6 +726,7 @@ function verifyRuntimeVersions(
   }
   try {
     const runtimeNode = resolveRuntimeNode(appRoot);
+    const nodeVersionStart = performance.now();
     const nodeVersion = execFileSync(runtimeNode.binary, ["--version"], {
       encoding: "utf8",
       timeout: 5_000,
@@ -536,6 +736,9 @@ function verifyRuntimeVersions(
     })
       .trim()
       .replace(/^v/, "");
+    startupTrace("runtimeNode.version:exec", {
+      ms: Number((performance.now() - nodeVersionStart).toFixed(1)),
+    });
     if (nodeVersion !== manifest.nodeVersion) {
       failures.push(
         `Runtime Node: expected ${manifest.nodeVersion}, got ${nodeVersion}`,
@@ -579,6 +782,7 @@ function packageClient(packageJson: string): string {
 export function assessDshCompatibility(
   appRoot: string,
   allowUnverified = false,
+  extensionIntegrityVerifier?: ExtensionBundleIntegrityVerifier,
 ): CompatibilityAssessment {
   const manifest = loadCompatibilityManifest(appRoot);
   const requireFromHere = createRequire(import.meta.url);
@@ -745,7 +949,9 @@ export function assessDshCompatibility(
     );
   }
   extensionIntegrityFailures.push(
-    ...verifyExtensionBundleIntegrity(appRoot, manifest.extensionBundle),
+    ...(extensionIntegrityVerifier
+      ? extensionIntegrityVerifier.verify(appRoot, manifest.extensionBundle)
+      : verifyExtensionBundleIntegrity(appRoot, manifest.extensionBundle)),
   );
   failures.push(...extensionIntegrityFailures);
 
@@ -1065,7 +1271,7 @@ export function prepareCoreAgentSettings(
     changed = true;
   }
   if (!changed) {
-    chmodSync(settingsPath, 0o600);
+    ensureFileMode(settingsPath, 0o600);
     return settingsPath;
   }
 
@@ -1075,17 +1281,17 @@ export function prepareCoreAgentSettings(
     rendered.endsWith("\n") ? rendered : `${rendered}\n`,
     { mode: 0o600 },
   );
-  chmodSync(settingsPath, 0o600);
+  ensureFileMode(settingsPath, 0o600);
   return settingsPath;
 }
 
 function findPatchEntry(
   entries: readonly unknown[],
   id: string,
-): { index: number; value: Record<string, unknown> } | undefined {
-  let found: { index: number; value: Record<string, unknown> } | undefined;
+): { index: number; value: YAMLMap } | undefined {
+  let found: { index: number; value: YAMLMap } | undefined;
   entries.forEach((entry, index) => {
-    if (!isMap(entry) || entry.id !== id) return;
+    if (!isYamlMap(entry) || entry.get("id") !== id) return;
     if (found !== undefined) {
       throw new Error(`Refusing to modify cordis.patch.yml because entry "${id}" is duplicated`);
     }
@@ -1098,6 +1304,7 @@ export function prepareCoreAgentProfileSettings(
   paths: CoreAgentPaths,
   profileName: string,
   onboarding: CompatibilityManifest["onboarding"],
+  options?: { migrateLegacyModels?: boolean },
 ): string {
   const profileDir = join(paths.profiles, profileName);
   mkdirSync(profileDir, { recursive: true, mode: 0o700 });
@@ -1112,42 +1319,46 @@ export function prepareCoreAgentProfileSettings(
     const detail = document.errors.map((error) => error.message).join("; ");
     throw new Error(`Refusing to modify invalid cordis.patch.yml: ${detail}`);
   }
-  const root = document.toJS() ?? [];
-  if (!Array.isArray(root)) {
+  const root = document.contents;
+  if (!isYamlSeq(root)) {
     throw new Error(
       "Refusing to modify cordis.patch.yml because its root is not a sequence",
     );
   }
+  const entries = root.items;
 
-  const locale = findPatchEntry(root, "locale");
-  const localeConfig = locale?.value.config;
-  if (localeConfig !== undefined && !isMap(localeConfig)) {
+  const locale = findPatchEntry(entries, "locale");
+  const localeConfig = locale?.value.get("config");
+  if (localeConfig !== undefined && !isYamlMap(localeConfig)) {
     throw new Error(
       'Refusing to modify cordis.patch.yml because entry "locale" config is not a map',
     );
   }
-  const localePreference = localeConfig?.preference;
+  const localePreference = isYamlMap(localeConfig)
+    ? localeConfig.get("preference")
+    : undefined;
   if (localePreference !== undefined && typeof localePreference !== "string") {
     throw new Error(
       "Refusing to modify cordis.patch.yml because locale.preference is not a string",
     );
   }
 
-  const onboardingEntry = findPatchEntry(root, onboarding.namespace);
-  const onboardingConfig = onboardingEntry?.value.config;
-  if (onboardingConfig !== undefined && !isMap(onboardingConfig)) {
+  const onboardingEntry = findPatchEntry(entries, onboarding.namespace);
+  const onboardingConfig = onboardingEntry?.value.get("config");
+  if (onboardingConfig !== undefined && !isYamlMap(onboardingConfig)) {
     throw new Error(
       `Refusing to modify cordis.patch.yml because entry "${onboarding.namespace}" config is not a map`,
     );
   }
+  const onboardingValue = isYamlMap(onboardingConfig)
+    ? onboardingConfig.get(onboarding.field)
+    : undefined;
 
   const disabledEntries = ["ui-settings-account", "ui-account-notifications"];
   const disabledRows = disabledEntries.map((id) => {
-    const entry = findPatchEntry(root, id);
-    if (
-      entry?.value.disabled !== undefined &&
-      typeof entry.value.disabled !== "boolean"
-    ) {
+    const entry = findPatchEntry(entries, id);
+    const disabled = entry?.value.get("disabled");
+    if (disabled !== undefined && typeof disabled !== "boolean") {
       throw new Error(
         `Refusing to modify cordis.patch.yml because entry "${id}" disabled is not a boolean`,
       );
@@ -1155,57 +1366,43 @@ export function prepareCoreAgentProfileSettings(
     return { id, entry };
   });
 
-  const modelsEntry = findPatchEntry(root, "ui-settings-models");
-  const modelsConfig = modelsEntry?.value.config;
-  if (modelsConfig !== undefined && !isMap(modelsConfig)) {
+  const modelsEntry = findPatchEntry(entries, "ui-settings-models");
+  const modelsConfig = modelsEntry?.value.get("config");
+  if (modelsConfig !== undefined && !isYamlMap(modelsConfig)) {
     throw new Error(
       'Refusing to modify cordis.patch.yml because entry "ui-settings-models" config is not a map',
     );
   }
+  const credentialOnboarding = isYamlMap(modelsConfig)
+    ? modelsConfig.get("credentialOnboarding")
+    : undefined;
   if (
-    modelsConfig?.credentialOnboarding !== undefined &&
-    typeof modelsConfig.credentialOnboarding !== "boolean"
+    credentialOnboarding !== undefined &&
+    typeof credentialOnboarding !== "boolean"
   ) {
     throw new Error(
       'Refusing to modify cordis.patch.yml because ui-settings-models.config.credentialOnboarding is not a boolean',
     );
   }
 
-  // The same legacy cleanup must run for profiles created by `prepareCoreAgentProfileSettings`
-  // directly (tests and older startup paths), not only after manifest preparation.
   let changed = false;
-  // dsh-connect-workbuddy is selected through `dsh.profile.bundles`, and its
-  // own package patch already inserts its Loader row. An extra row here is a
-  // duplicate id, which makes DSH report "entry did not activate" and leaves
-  // the WorkBuddy settings section unavailable. Remove only the shape this
-  // app used to write automatically; a user-configured row is preserved.
-  for (let index = root.length - 1; index >= 0; index -= 1) {
-    const entry = root[index];
-    if (
-      isMap(entry) &&
-      entry.id === WORKBUDDY_ENTRY_ID &&
-      entry.name === WORKBUDDY_ENTRY_ID &&
-      entry.config === undefined &&
-      entry.disabled === undefined
-    ) {
-      document.deleteIn([index]);
-      changed = true;
-    }
-  }
-
   if (locale === undefined) {
-    document.add({ id: "locale", config: { preference: "zh" } });
+    document.add(
+      document.createNode({ id: "locale", config: { preference: "zh" } }),
+    );
     changed = true;
   } else if (localePreference === undefined) {
     document.setIn([locale.index, "config", "preference"], "zh");
     changed = true;
   }
-  if (onboardingConfig?.[onboarding.field] !== onboarding.version) {
+  if (onboardingValue !== onboarding.version) {
     if (onboardingEntry === undefined) {
-      document.add({
-        id: onboarding.namespace,
-        config: { [onboarding.field]: onboarding.version },
-      });
+      document.add(
+        document.createNode({
+          id: onboarding.namespace,
+          config: { [onboarding.field]: onboarding.version },
+        }),
+      );
     } else {
       document.setIn(
         [onboardingEntry.index, "config", onboarding.field],
@@ -1216,25 +1413,43 @@ export function prepareCoreAgentProfileSettings(
   }
   for (const { id, entry } of disabledRows) {
     if (entry === undefined) {
-      document.add({ id, disabled: true });
+      document.add(document.createNode({ id, disabled: true }));
       changed = true;
-    } else if (entry.value.disabled !== true) {
+    } else if (entry.value.get("disabled") !== true) {
       document.setIn([entry.index, "disabled"], true);
       changed = true;
     }
   }
-  if (modelsConfig?.credentialOnboarding !== false) {
+  if (credentialOnboarding !== false) {
     if (modelsEntry === undefined) {
-      document.add({
-        id: "ui-settings-models",
-        config: { credentialOnboarding: false },
-      });
+      document.add(
+        document.createNode({
+          id: "ui-settings-models",
+          config: { credentialOnboarding: false },
+        }),
+      );
     } else {
       document.setIn(
         [modelsEntry.index, "config", "credentialOnboarding"],
         false,
       );
     }
+    changed = true;
+  }
+  if (
+    options?.migrateLegacyModels !== false &&
+    migrateLegacyCoreAgentModelConfig(document)
+  ) {
+    changed = true;
+  }
+
+  // dsh-connect-workbuddy is selected through `dsh.profile.bundles`, and its
+  // own package patch already inserts its Loader row. An extra row here is a
+  // duplicate id, which makes DSH report "entry did not activate" and leaves
+  // the WorkBuddy settings section unavailable. Remove only the shape this
+  // app used to write automatically; a user-configured row is preserved.
+  // Run this last so earlier entry indexes stay valid.
+  if (removeLegacyDuplicateWorkBuddyRows(document)) {
     changed = true;
   }
 
@@ -1246,7 +1461,7 @@ export function prepareCoreAgentProfileSettings(
       { mode: 0o600 },
     );
   }
-  chmodSync(patchPath, 0o600);
+  ensureFileMode(patchPath, 0o600);
   return patchPath;
 }
 
@@ -1281,14 +1496,17 @@ export function buildRuntimeLaunch(
   ]
     .filter((value): value is string => typeof value === "string" && value !== "")
     .join(delimiter);
-  const args = [
-    binaryPath,
-    "--profile",
-    profileName,
-    "--no-open",
-    "--port",
-    String(port),
-  ];
+  const args = [binaryPath, "--profile", profileName];
+  if (
+    options.paths.flavor === "production" &&
+    profileName !== SAFE_PROFILE_NAME
+  ) {
+    args.push(
+      "--patch",
+      join(options.paths.profiles, profileName, PRODUCTION_PATCH_FILE_NAME),
+    );
+  }
+  args.push("--no-open", "--port", String(port));
   return {
     binary: nodeBinary,
     binaryPath,
@@ -1298,15 +1516,38 @@ export function buildRuntimeLaunch(
   };
 }
 
+function ensureFileMode(path: string, mode: number): void {
+  if (process.platform === "win32") return;
+  try {
+    if ((statSync(path).mode & 0o777) !== mode) {
+      chmodSync(path, mode);
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+}
+
 function writeJson(path: string, value: unknown, mode = 0o600): void {
+  const content = `${JSON.stringify(value, null, 2)}\n`;
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`, { mode });
-  chmodSync(path, mode);
+  let existing: string | null = null;
+  try {
+    existing = readFileSync(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  if (existing === content) {
+    ensureFileMode(path, mode);
+    return;
+  }
+  writeFileSync(path, content, { mode });
+  ensureFileMode(path, mode);
 }
 
 export function prepareCoreAgentProfile(
   options: RuntimeSupervisorOptions,
   safeMode = false,
+  extensionIntegrityVerifier?: ExtensionBundleIntegrityVerifier,
 ): string {
   const profileName = safeMode ? SAFE_PROFILE_NAME : PROFILE_NAME;
   const profileDir = join(options.paths.profiles, profileName);
@@ -1335,10 +1576,9 @@ export function prepareCoreAgentProfile(
   }
   if (!safeMode) {
     const manifest = loadCompatibilityManifest(options.appRoot);
-    const integrityFailures = verifyExtensionBundleIntegrity(
-      options.appRoot,
-      manifest.extensionBundle,
-    );
+    const integrityFailures = extensionIntegrityVerifier
+      ? extensionIntegrityVerifier.verify(options.appRoot, manifest.extensionBundle)
+      : verifyExtensionBundleIntegrity(options.appRoot, manifest.extensionBundle);
     if (integrityFailures.length > 0) {
       throw new Error(
         `CoreAgent extension bundle integrity check failed:\n${integrityFailures.join("\n")}`,
@@ -1368,13 +1608,26 @@ export function prepareCoreAgentProfile(
     : {
         ...(isMap(manifest.dependencies) ? manifest.dependencies : {}),
         [BUNDLE_NAME]: "file:../../../../plugins/coreagent-runtime",
-      [BRIDGE_BUNDLE_NAME]: "file:../../../../plugins/dsh-bridge-next",
+      [BRIDGE_BUNDLE_NAME]: "file:../../../../plugins/dsh-agent-bridge",
       // The app patch ships a provider skeleton (grouped model menu on fresh
       // installs). cordis resolves patch entries from the profile root, so the
       // provider plugin must be a direct dependency, not only transitive.
       "@deepseek-ai/dsh-llm-pi-ai": CORE_AGENT_DSH_BASELINE,
       "@deepseek-ai/dsh-credentials": CORE_AGENT_DSH_BASELINE,
       };
+  // 0.3.0 upgrade: the v2 bridge (dsh-bridge-next) cannot load on this DSH
+  // baseline. Drop its dependency and stale node_modules link so the profile
+  // never mounts both bridges at once.
+  const LEGACY_BRIDGE_NAME = "@agents-anywhere/dsh-bridge-next";
+  if (!safeMode && LEGACY_BRIDGE_NAME in dependencies) {
+    delete dependencies[LEGACY_BRIDGE_NAME];
+    const legacyRoot = join(profileDir, "node_modules", ...LEGACY_BRIDGE_NAME.split("/"));
+    try {
+      removeTreeSync(legacyRoot);
+    } catch {
+      // Best-effort cleanup; pnpm peer sync re-links the tree anyway.
+    }
+  }
   manifest.dependencies = dependencies;
 
   const dsh = safeMode
@@ -1386,7 +1639,9 @@ export function prepareCoreAgentProfile(
   const currentBundles = Array.isArray(profile.bundles)
     ? profile.bundles.filter(
         (bundle): bundle is string =>
-          typeof bundle === "string" && bundle.trim() !== "",
+          typeof bundle === "string" &&
+          bundle.trim() !== "" &&
+          bundle !== LEGACY_BRIDGE_NAME,
       )
     : [];
   const officialMarketInstalled =
@@ -1455,7 +1710,7 @@ export function prepareCoreAgentProfile(
       ...RESIDENT_BUNDLES,
       {
         name: BRIDGE_BUNDLE_NAME,
-        version: "2.2.0-desktop.cb364f42d2f3f.r2afb7d8b",
+        version: "1.2.1",
         runtimeVersion: CORE_AGENT_DSH_BASELINE,
       },
     ]) {
@@ -1476,9 +1731,12 @@ export function prepareCoreAgentProfile(
   if (!existsSync(patchPath)) {
     writeFileSync(patchPath, "[]\n", { mode: 0o600 });
   }
-  chmodSync(patchPath, 0o600);
+  ensureFileMode(patchPath, 0o600);
 
   if (safeMode) return profileDir;
+  if (options.paths.flavor === "production") {
+    ensureProductionRuntimePatch(profileDir);
+  }
   removeLegacyDuplicateWorkBuddyEntry(patchPath);
 
   for (const [name, source] of [
@@ -1503,6 +1761,20 @@ export function prepareCoreAgentProfile(
     );
   }
   return profileDir;
+}
+
+function ensureProductionRuntimePatch(profileDir: string): void {
+  const patchPath = join(profileDir, PRODUCTION_PATCH_FILE_NAME);
+  let existing: string | null = null;
+  try {
+    existing = readFileSync(patchPath, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  if (existing !== PRODUCTION_PATCH_CONTENT) {
+    writeFileSync(patchPath, PRODUCTION_PATCH_CONTENT, { mode: 0o600 });
+  }
+  ensureFileMode(patchPath, 0o600);
 }
 
 function bundleLinkPointsTo(linkPath: string, source: string): boolean {
@@ -1536,12 +1808,21 @@ export class RuntimeSupervisor extends EventEmitter {
 
   constructor(private readonly options: RuntimeSupervisorOptions) {
     super();
+    const ctorStart = performance.now();
     const manifest = loadCompatibilityManifest(options.appRoot);
     this.launcherPath = resolveLocalDshEntry(options.appRoot);
-    const compatibility = assessDshCompatibility(
-      options.appRoot,
-      options.allowUnverifiedDsh === true,
+    const compatibility = traceSync("assessDshCompatibility:supervisor-ctor", () =>
+      assessDshCompatibility(
+        options.appRoot,
+        options.allowUnverifiedDsh === true,
+        options.extensionIntegrityVerifier,
+      ),
     );
+    startupTrace("supervisor:constructed", {
+      ms: Number((performance.now() - ctorStart).toFixed(1)),
+      status: compatibility.compatibility.status,
+      failures: compatibility.failures.length,
+    });
     this.compatibility = compatibility.compatibility;
     this.compatibilityFailures = compatibility.failures;
     this.onboardingVerified = compatibility.onboardingVerified;
@@ -1566,22 +1847,31 @@ export class RuntimeSupervisor extends EventEmitter {
       throw new Error(compatibilityFailureMessage(this.compatibilityFailures));
     }
     this.activeSafeMode = safeMode;
-    this.profileDir = prepareCoreAgentProfile(this.options, safeMode);
+    this.profileDir = traceSync("prepareCoreAgentProfile:supervisor-start", () =>
+      prepareCoreAgentProfile(
+        this.options,
+        safeMode,
+        this.options.extensionIntegrityVerifier,
+      ),
+    );
     if (
       this.compatibility.status !== "incompatible" ||
       (safeMode && this.onboardingVerified)
     ) {
-      prepareCoreAgentProfileSettings(
-        this.options.paths,
-        safeMode ? SAFE_PROFILE_NAME : PROFILE_NAME,
-        this.onboarding,
+      traceSync("prepareCoreAgentProfileSettings", () =>
+        prepareCoreAgentProfileSettings(
+          this.options.paths,
+          safeMode ? SAFE_PROFILE_NAME : PROFILE_NAME,
+          this.onboarding,
+          { migrateLegacyModels: !safeMode },
+        ),
       );
     } else if (safeMode) {
       this.pushLog(
         "[supervisor] onboarding contract is unverified; settings were not modified",
       );
     }
-    this.state = "starting";
+    this.setState("starting");
     this.startedAt = new Date();
     this.lastError = null;
     this.url = null;
@@ -1615,12 +1905,14 @@ export class RuntimeSupervisor extends EventEmitter {
         // Stale pid already gone or unreachable; spawning proceeds.
       }
     }
+    startupTrace("runtime:spawn:begin");
     this.child = spawn(launch.binary, launch.args, {
       cwd: launch.cwd,
       env: launch.env,
       detached: process.platform !== "win32",
       stdio: ["ignore", "pipe", "pipe"],
     });
+    startupTrace("runtime:spawned", { pid: this.child.pid ?? null });
 
     const child = this.child;
     if (child === null) throw new Error("Runtime process failed to spawn");
@@ -1632,7 +1924,7 @@ export class RuntimeSupervisor extends EventEmitter {
       // Ignore a stale child's late error: only the active child may set state.
       if (this.child !== child) return;
       this.lastError = redactRuntimeText(error.message);
-      this.state = "error";
+      this.setState("error");
       this.pushLog(`[supervisor] spawn error: ${this.lastError}`);
     });
     child.once("exit", (code, signal) => {
@@ -1642,8 +1934,8 @@ export class RuntimeSupervisor extends EventEmitter {
       if (this.child !== child) return;
       this.clearHeartbeatTimer();
       if (this.state !== "stopping" && this.state !== "stopped") {
-        this.state = "error";
         this.lastError = `Runtime exited unexpectedly (code=${String(code)}, signal=${String(signal)})`;
+        this.setState("error");
         this.pushLog(`[supervisor] ${this.lastError}`);
       }
       this.child = null;
@@ -1652,17 +1944,17 @@ export class RuntimeSupervisor extends EventEmitter {
     // A fresh Profile may install resident bundles and relink peers before the
     // web server binds. Keep the loading page visible instead of declaring a
     // false failure at 30 seconds; child exit and the heartbeat still fail fast.
-    await this.waitForReady(180_000);
+    await traceAsync("runtime.waitForReady", () => this.waitForReady(180_000));
     this.startHeartbeatTimer();
     return this.status();
   }
 
   async stop(): Promise<RuntimeStatus> {
     if (this.child === null) {
-      this.state = "stopped";
+      this.setState("stopped");
       return this.status();
     }
-    this.state = "stopping";
+    this.setState("stopping");
     const child = this.child;
     const closed = new Promise<void>((resolveClose) => {
       child.once("exit", () => resolveClose());
@@ -1692,7 +1984,7 @@ export class RuntimeSupervisor extends EventEmitter {
     ]);
     this.clearHeartbeatTimer();
     this.child = null;
-    this.state = "stopped";
+    this.setState("stopped");
     this.url = null;
     this.authenticatedUrl = null;
     this.port = null;
@@ -1810,7 +2102,7 @@ export class RuntimeSupervisor extends EventEmitter {
       this.port = ready.port;
       this.url = ready.baseUrl;
       this.authenticatedUrl = ready.authenticatedUrl;
-      this.state = "running";
+      this.setState("running");
       this.pushLog(`[runtime] ready on ${this.url}`);
     }
     for (const line of chunk.split(/\r?\n/)) {
@@ -1826,19 +2118,79 @@ export class RuntimeSupervisor extends EventEmitter {
     this.emit("log", clean);
   }
 
+  private setState(next: RuntimeState): void {
+    if (this.state === next) return;
+    this.state = next;
+    this.emit("state", next);
+  }
+
   private async waitForReady(timeoutMs: number): Promise<void> {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      if (this.state === "running" && this.port !== null && (await isPortReachable(this.port))) {
-        return;
-      }
-      if (this.state === "error" || this.child === null) {
-        throw new Error(this.lastError ?? "Runtime failed before readiness");
-      }
-      await new Promise((resolveWait) => setTimeout(resolveWait, 250));
+    // consumeOutput() already parsed the ready line and set state "running".
+    // Wake on that transition instead of polling every 250ms (plus a socket
+    // probe per tick), which used to add up to a second of dead time to every
+    // cold start. The port probe stays as a tiny safety net in case the ready
+    // line raced ahead of the listening socket by a tick.
+    const readyError = (): Error =>
+      new Error(this.lastError ?? "Runtime failed before readiness");
+    if (this.state === "running" && this.port !== null) return;
+    if (this.state === "error" || this.state === "stopped") {
+      throw readyError();
     }
-    await this.stop();
-    throw new Error(`Runtime did not become ready within ${timeoutMs}ms`);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        let settled = false;
+        let probeTimer: NodeJS.Timeout | null = null;
+        let timeoutTimer: NodeJS.Timeout | null = null;
+        const cleanup = (): void => {
+          if (timeoutTimer !== null) clearTimeout(timeoutTimer);
+          if (probeTimer !== null) clearTimeout(probeTimer);
+          this.off("state", onState);
+        };
+        const finish = (error?: Error): void => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          if (error === undefined) resolve();
+          else reject(error);
+        };
+        const probe = (): void => {
+          if (settled) return;
+          const port = this.port;
+          if (this.state !== "running" || port === null) return;
+          void isPortReachable(port).then((reachable) => {
+            if (settled || this.state !== "running") return;
+            if (reachable) {
+              finish();
+              return;
+            }
+            probeTimer = setTimeout(probe, 25);
+          });
+        };
+        const onState = (next: RuntimeState): void => {
+          if (next === "running") {
+            probe();
+            return;
+          }
+          if (next === "error" || next === "stopped") {
+            finish(readyError());
+          }
+        };
+        this.on("state", onState);
+        timeoutTimer = setTimeout(() => {
+          finish(new Error(`Runtime did not become ready within ${timeoutMs}ms`));
+        }, timeoutMs);
+        // Handle a transition that somehow landed before the listener existed.
+        if (this.state === "running") probe();
+        else if (this.state === "error" || this.state === "stopped") finish(readyError());
+      });
+    } catch (error) {
+      // Only a timeout leaves the supervisor in "starting" with a live child;
+      // spawn errors and child exits already own their cleanup path.
+      if (this.state === "starting" && this.child !== null) {
+        await this.stop();
+      }
+      throw error;
+    }
   }
 
   private startHeartbeatTimer(): void {

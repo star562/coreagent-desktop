@@ -120,8 +120,9 @@ describe("windows package staging", () => {
     expect(verify).toBeGreaterThan(stage);
     expect(prepackaged).toBeGreaterThan(verify);
     expect(installerCopy).toBeGreaterThan(prepackaged);
-    // macOS keeps injecting the isolated tree with ditto and zipping afterwards.
-    expect(packager).toContain('run("ditto"');
+    // macOS hands the signed app bundle straight to DMG creation; no ZIP.
+    expect(packager).toContain('run("ditto", [builtAppBundle, macPayloadApp])');
+    expect(packager).not.toContain("--sequesterRsrc");
   });
 });
 

@@ -1,10 +1,13 @@
+import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { mkdtempSync } from "node:fs";
@@ -16,6 +19,7 @@ import {
   assessDshCompatibility,
   buildRuntimeLaunch,
   compatibilityFailureMessage,
+  createExtensionBundleIntegrityVerifier,
   PROFILE_PEER_OVERRIDES,
   parseDshRuntimeReady,
   prepareCoreAgentProfile,
@@ -73,7 +77,7 @@ describe("profile peer overrides", () => {
       "@deepseek-ai/dsh-authorization",
       "@deepseek-ai/dsh-tools",
     ]) {
-      expect(PROFILE_PEER_OVERRIDES[packageName]).toBe("0.2.3-alpha.2");
+      expect(PROFILE_PEER_OVERRIDES[packageName]).toBe("0.3.0-rc.4");
     }
   });
 });
@@ -103,6 +107,64 @@ describe("runtime launcher", () => {
       join(appRoot, "vendor", "node", "bin"),
       join(appRoot, "vendor", "pnpm", "bin"),
     ]);
+    expect(launch.args).not.toContain("--patch");
+  });
+
+  it("disables the development HMR servers for production runtimes", () => {
+    const root = mkdtempSync(join(tmpdir(), "coreagent-production-patch-"));
+    const paths = resolveCoreAgentPaths({
+      flavor: "production",
+      env: { CORECONA_HOME: join(root, "CoreAgent") },
+      userHome: root,
+    });
+    const options = {
+      appRoot,
+      paths,
+      workspace: paths.workspace,
+    };
+    const profile = prepareCoreAgentProfile(options);
+    const userPatchPath = join(profile, "cordis.patch.yml");
+    writeFileSync(userPatchPath, "- id: locale\n  config:\n    retained: keep\n");
+    const userPatchBefore = readFileSync(userPatchPath, "utf8");
+
+    const productionPatchPath = join(
+      profile,
+      "coreagent-production.patch.yml",
+    );
+    const productionPatch = readFileSync(productionPatchPath, "utf8");
+    expect(productionPatch).toContain("- id: hmr\n  disabled: true");
+    expect(productionPatch).toContain("- id: client-hmr\n  disabled: true");
+
+    // Re-preparing the profile must not churn the generated overlay.
+    utimesSync(productionPatchPath, new Date(0), new Date(1000));
+    prepareCoreAgentProfile(options);
+    expect(statSync(productionPatchPath).mtimeMs).toBe(1000);
+    expect(readFileSync(userPatchPath, "utf8")).toBe(userPatchBefore);
+
+    const launch = buildRuntimeLaunch(options);
+    const patchFlag = launch.args.indexOf("--patch");
+    expect(patchFlag).toBeGreaterThan(launch.args.indexOf("--profile"));
+    expect(launch.args[patchFlag + 1]).toBe(productionPatchPath);
+  });
+
+  it("keeps safe-mode launches free of the production HMR overlay", () => {
+    const root = mkdtempSync(join(tmpdir(), "coreagent-safe-patch-"));
+    const paths = resolveCoreAgentPaths({
+      flavor: "production",
+      env: { CORECONA_HOME: join(root, "CoreAgent") },
+      userHome: root,
+    });
+    const options = {
+      appRoot,
+      paths,
+      workspace: paths.workspace,
+    };
+    const safeProfile = prepareCoreAgentProfile(options, true);
+    expect(
+      existsSync(join(safeProfile, "coreagent-production.patch.yml")),
+    ).toBe(false);
+    const launch = buildRuntimeLaunch(options, 0, "coreagent-safe");
+    expect(launch.args).not.toContain("--patch");
   });
 
   it("materializes an ordered profile with the local CoreAgent and remote-control bundles", () => {
@@ -127,7 +189,7 @@ describe("runtime launcher", () => {
           profile,
           "node_modules",
           "@agents-anywhere",
-          "dsh-bridge-next",
+          "dsh-agent-bridge",
         ),
       ),
     ).toBe(true);
@@ -137,24 +199,24 @@ describe("runtime launcher", () => {
       dependencies: Record<string, string>;
       dsh: { profile: { bundles: string[] } };
     };
-    expect(manifest.dependencies["@agents-anywhere/dsh-bridge-next"]).toBe(
-      "file:../../../../plugins/dsh-bridge-next",
+    expect(manifest.dependencies["@agents-anywhere/dsh-agent-bridge"]).toBe(
+      "file:../../../../plugins/dsh-agent-bridge",
     );
     expect(manifest.dsh.profile.bundles).toContain(
-      "@agents-anywhere/dsh-bridge-next",
+      "@agents-anywhere/dsh-agent-bridge",
     );
     const compatibility = JSON.parse(
       readFileSync(join(profile, "compatibility.json"), "utf8"),
     ) as Record<string, string[]>;
     expect(
       compatibility[
-        "@agents-anywhere/dsh-bridge-next@2.2.0-desktop.cb364f42d2f3f.r2afb7d8b"
+        "@agents-anywhere/dsh-agent-bridge@1.2.1"
       ],
-    ).toContain("0.2.3-alpha.2");
+    ).toContain("0.3.0-rc.4");
     expect(
-      compatibility["dsh-connect-workbuddy@5.35.2"],
-    ).toContain("0.2.3-alpha.2");
-    expect(compatibility["dsh-armory@2.5.19"]).toContain("0.2.3-alpha.2");
+      compatibility["dsh-connect-workbuddy@5.43.1"],
+    ).toContain("0.3.0-rc.4");
+    expect(compatibility["dsh-armory@2.5.21"]).toContain("0.3.0-rc.4");
   });
 
   it("preserves the user profile patch when refreshing the managed profile", () => {
@@ -211,12 +273,12 @@ describe("runtime launcher", () => {
       profile,
       "node_modules",
       "@agents-anywhere",
-      "dsh-bridge-next",
+      "dsh-agent-bridge",
     );
     for (const target of [runtimeLink, bridgeLink]) {
       rmSync(target, { recursive: true, force: true });
       symlinkSync(
-        join(staleRoot, target === runtimeLink ? "coreagent-runtime" : "dsh-bridge-next"),
+        join(staleRoot, target === runtimeLink ? "coreagent-runtime" : "dsh-agent-bridge"),
         target,
         "dir",
       );
@@ -232,7 +294,7 @@ describe("runtime launcher", () => {
       realpathSync(join(appRoot, "plugins", "coreagent-runtime")),
     );
     expect(realpathSync(bridgeLink)).toBe(
-      realpathSync(join(appRoot, "plugins", "dsh-bridge-next")),
+      realpathSync(join(appRoot, "plugins", "dsh-agent-bridge")),
     );
   });
 
@@ -256,7 +318,7 @@ describe("runtime launcher", () => {
     manifest.description = "retained profile metadata";
     manifest.dependencies["dsh-demo-plugin"] = "1.2.3";
     manifest.dependencies["@deepseek-ai/dsh-experimental-plugin-market-bundle"] =
-      "0.2.3-alpha.2";
+      "0.3.0-rc.4";
     manifest.dsh.profile.bundles.push("dsh-demo-plugin");
     manifest.dsh.profile.retained = "keep-me";
     writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
@@ -278,7 +340,7 @@ describe("runtime launcher", () => {
       "@deepseek-ai/dsh-base",
       "@deepseek-ai/dsh-web-app",
       "@deepseek-ai/dsh-experimental-plugin-market-bundle",
-      "@agents-anywhere/dsh-bridge-next",
+      "@agents-anywhere/dsh-agent-bridge",
       "@coreagent/runtime-bundle",
       "dsh-demo-plugin",
     ]);
@@ -441,7 +503,7 @@ describe("runtime launcher", () => {
     mkdirSync(packageDir, { recursive: true });
     writeFileSync(
       join(packageDir, "package.json"),
-      JSON.stringify({ name: "dsh-connect-workbuddy", version: "5.35.2" }),
+      JSON.stringify({ name: "dsh-connect-workbuddy", version: "5.43.1" }),
     );
     const settings = {
       namespace: "ui-settings-general",
@@ -585,10 +647,40 @@ describe("runtime launcher", () => {
     expect(readFileSync(settingsPath, "utf8")).toBe(before);
   });
 
+  it("keeps settings and profile patch mtimes stable when nothing changed", () => {
+    const root = mkdtempSync(join(tmpdir(), "coreagent-idempotent-writes-"));
+    const paths = resolveCoreAgentPaths({
+      env: { CORECONA_HOME: join(root, "CoreAgent-Dev") },
+      userHome: root,
+    });
+    mkdirSync(paths.root, { recursive: true });
+    const onboarding = {
+      namespace: "ui-settings-general",
+      field: "welcomeNoticeVersion",
+      version: "2026-09-28.1",
+    };
+    const settingsPath = prepareCoreAgentSettings(paths, onboarding);
+    const fixed = new Date(1_700_000_000_000);
+    utimesSync(settingsPath, fixed, fixed);
+    const settingsMtime = statSync(settingsPath, { bigint: true }).mtimeNs;
+    prepareCoreAgentSettings(paths, onboarding);
+    expect(statSync(settingsPath, { bigint: true }).mtimeNs).toBe(settingsMtime);
+
+    const patchPath = prepareCoreAgentProfileSettings(
+      paths,
+      "coreagent-p0",
+      onboarding,
+    );
+    utimesSync(patchPath, fixed, fixed);
+    const patchMtime = statSync(patchPath, { bigint: true }).mtimeNs;
+    prepareCoreAgentProfileSettings(paths, "coreagent-p0", onboarding);
+    expect(statSync(patchPath, { bigint: true }).mtimeNs).toBe(patchMtime);
+  });
+
   it("verifies the pinned DSH extension contracts", () => {
     const compatibility = verifyDshCompatibility(appRoot);
     expect(compatibility.status).toBe("verified");
-    expect(compatibility.dshVersion).toBe("0.2.3-alpha.2");
+    expect(compatibility.dshVersion).toBe("0.3.0-rc.4");
     expect(compatibility.checkedContracts).toContain("onboarding-contract");
     expect(compatibility.checkedContracts).toContain("remote-contracts");
     expect(compatibility.checkedContracts).toContain("extension-bundle-integrity");
@@ -614,6 +706,86 @@ describe("runtime launcher", () => {
 
     writeFileSync(join(bundle, "package.json"), "");
     expect(verifyExtensionBundleIntegrity(root, contract)).toEqual([]);
+  });
+
+  it("keeps public extension verification strict across repeated calls", () => {
+    const root = mkdtempSync(join(tmpdir(), "coreagent-bundle-strict-"));
+    const bundle = join(root, "plugins", "coreagent-runtime");
+    mkdirSync(bundle, { recursive: true });
+    const target = join(bundle, "package.json");
+    const original = '{"name":"@coreagent/runtime-bundle"}\n';
+    writeFileSync(target, original);
+    const digest = createHash("sha256").update(original).digest("hex");
+    const contract = {
+      name: "@coreagent/runtime-bundle",
+      files: { "package.json": digest },
+    };
+    expect(verifyExtensionBundleIntegrity(root, contract)).toEqual([]);
+    expect(verifyExtensionBundleIntegrity(root, contract)).toEqual([]);
+
+    const tampered = '{"name":"@coreagent/runtime-bundlX"}\n';
+    expect(tampered).toHaveLength(original.length);
+    writeFileSync(target, tampered);
+    expect(verifyExtensionBundleIntegrity(root, contract)).toEqual([
+      expect.stringContaining("digest mismatch: package.json"),
+    ]);
+
+    writeFileSync(target, original);
+    expect(verifyExtensionBundleIntegrity(root, contract)).toEqual([]);
+  });
+
+  it("reuses metadata fingerprints only inside a lifecycle verifier", () => {
+    const root = mkdtempSync(join(tmpdir(), "coreagent-bundle-lifecycle-"));
+    const bundle = join(root, "plugins", "coreagent-runtime");
+    mkdirSync(bundle, { recursive: true });
+    const target = join(bundle, "package.json");
+    const original = '{"name":"@coreagent/runtime-bundle"}\n';
+    writeFileSync(target, original);
+    const digest = createHash("sha256").update(original).digest("hex");
+    const contract = {
+      name: "@coreagent/runtime-bundle",
+      files: { "package.json": digest },
+    };
+    const verifier = createExtensionBundleIntegrityVerifier();
+
+    // First pass hashes and caches; the second pass trusts matching metadata.
+    expect(verifier.verify(root, contract)).toEqual([]);
+    expect(verifier.verify(root, contract)).toEqual([]);
+
+    // Metadata changes fall back to a full hash and refresh the cache.
+    utimesSync(target, new Date(1_700_000_000_000), new Date(1_700_000_000_000));
+    expect(verifier.verify(root, contract)).toEqual([]);
+
+    // Failures are never cached: restoring the file recovers immediately.
+    const tampered = '{"name":"@coreagent/runtime-bundlX"}\n';
+    expect(tampered).toHaveLength(original.length);
+    writeFileSync(target, tampered);
+    expect(verifier.verify(root, contract)).toEqual([
+      expect.stringContaining("digest mismatch: package.json"),
+    ]);
+    writeFileSync(target, original);
+    expect(verifier.verify(root, contract)).toEqual([]);
+
+    // Symlink replacement fails closed even when the linked bytes match.
+    const replacement = join(bundle, "replacement.json");
+    writeFileSync(replacement, original);
+    rmSync(target);
+    symlinkSync(replacement, target);
+    expect(verifier.verify(root, contract)).toEqual([
+      expect.stringContaining("not a regular file: package.json"),
+    ]);
+
+    // reset() drops cached fingerprints and performs a fresh verification.
+    rmSync(target);
+    writeFileSync(target, original);
+    verifier.reset();
+    expect(verifier.verify(root, contract)).toEqual([]);
+
+    // Deletion also falls back to a full pass and reports the missing file.
+    rmSync(target);
+    expect(verifier.verify(root, contract)).toEqual([
+      expect.stringContaining("missing: package.json"),
+    ]);
   });
 
   it("reports incompatible contracts without blocking safe-mode profile creation", () => {
@@ -689,7 +861,7 @@ describe("runtime launcher", () => {
           safeProfile,
           "node_modules",
           "@agents-anywhere",
-          "dsh-bridge-next",
+          "dsh-agent-bridge",
         ),
       ),
     ).toBe(false);
@@ -706,5 +878,125 @@ describe("runtime launcher", () => {
       port: 43123,
     });
     expect(parseDshRuntimeReady("dsh web: http://example.com/?token=bad")).toBeNull();
+  });
+
+  it("keeps profile settings aligned when WorkBuddy precedes other rows", () => {
+    const root = mkdtempSync(join(tmpdir(), "coreagent-workbuddy-index-"));
+    const paths = resolveCoreAgentPaths({
+      env: { CORECONA_HOME: join(root, "CoreAgent-Dev") },
+      userHome: root,
+    });
+    const profile = prepareCoreAgentProfile({
+      appRoot,
+      paths,
+      workspace: paths.workspace,
+    });
+    const patchPath = join(profile, "cordis.patch.yml");
+    writeFileSync(
+      patchPath,
+      [
+        "- id: dsh-connect-workbuddy",
+        "  name: dsh-connect-workbuddy",
+        "- id: locale",
+        "  config:",
+        "    retainedLocale: keep",
+        "- id: ui-settings-models",
+        "  config:",
+        "    credentialOnboarding: true",
+        "    retainedModels: keep",
+        "- id: ui-settings-account",
+        "  disabled: false",
+        "- id: ui-account-notifications",
+        "  disabled: false",
+        "",
+      ].join("\n"),
+      { mode: 0o600 },
+    );
+
+    prepareCoreAgentProfileSettings(paths, "coreagent-p0", {
+      namespace: "ui-settings-general",
+      field: "welcomeNoticeVersion",
+      version: "2026-09-28.1",
+    });
+    const next = readFileSync(patchPath, "utf8");
+    expect(next).not.toContain("dsh-connect-workbuddy");
+    expect(next).toContain("retainedLocale: keep");
+    expect(next).toContain("preference: zh");
+    expect(next).toContain("retainedModels: keep");
+    expect(next).toMatch(/credentialOnboarding: false/);
+    expect(next).toContain("welcomeNoticeVersion: 2026-09-28.1");
+    expect(next).toMatch(/- id: ui-settings-account\n  disabled: true/);
+    expect(next).toMatch(/- id: ui-account-notifications\n  disabled: true/);
+  });
+
+  it("migrates legacy local model fields unless disabled, preserving compaction and staying idempotent", () => {
+    const root = mkdtempSync(join(tmpdir(), "coreagent-legacy-model-"));
+    const paths = resolveCoreAgentPaths({
+      env: { CORECONA_HOME: join(root, "CoreAgent-Dev") },
+      userHome: root,
+    });
+    const profile = prepareCoreAgentProfile({
+      appRoot,
+      paths,
+      workspace: paths.workspace,
+    });
+    const patchPath = join(profile, "cordis.patch.yml");
+    writeFileSync(
+      patchPath,
+      [
+        "- id: llm-pi-ai",
+        '  name: "@deepseek-ai/dsh-llm-pi-ai"',
+        "  config:",
+        "    providers:",
+        "      local-test:",
+        "        baseURL: https://local-test.example.test/v1",
+        "        apiKeyEnv: LOCAL_TEST_API_KEY",
+        "        api: openai-completions",
+        "        models:",
+        "          - id: local-model",
+        "            name: local-model",
+        "            contextWindow: 4096",
+        "            maxTokens: 32768",
+        "            reasoning: high",
+        "            reasoningEfforts:",
+        "              low: low",
+        "              high: high",
+        "            compat:",
+        "              supportsReasoning: true",
+        "- id: compaction-basic",
+        '  name: "@deepseek-ai/dsh-compaction-basic"',
+        "  config:",
+        "    modelPolicies:",
+        "      - provider: local-test",
+        "        model: local-model",
+        "        headroomTokens: 2048",
+        "",
+      ].join("\n"),
+      { mode: 0o600 },
+    );
+    const settings = {
+      namespace: "ui-settings-general",
+      field: "welcomeNoticeVersion",
+      version: "2026-09-28.1",
+    };
+
+    prepareCoreAgentProfileSettings(paths, "coreagent-p0", settings, {
+      migrateLegacyModels: false,
+    });
+    const skipped = readFileSync(patchPath, "utf8");
+    expect(skipped).toContain("reasoning: high");
+    expect(skipped).toContain("maxTokens: 32768");
+
+    prepareCoreAgentProfileSettings(paths, "coreagent-p0", settings);
+    const migrated = readFileSync(patchPath, "utf8");
+    expect(migrated).not.toContain("reasoning: high");
+    expect(migrated).not.toContain("maxTokens: 32768");
+    expect(migrated).toContain("contextWindow: 4096");
+    expect(migrated).toContain("reasoningEfforts:");
+    expect(migrated).toContain("supportsReasoning: true");
+    expect(migrated).toContain("headroomTokens: 2048");
+
+    prepareCoreAgentProfileSettings(paths, "coreagent-p0", settings);
+    expect(readFileSync(patchPath, "utf8")).toBe(migrated);
   });
 });

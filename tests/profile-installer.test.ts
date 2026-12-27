@@ -7,10 +7,12 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   buildProfileInstallArgs,
@@ -21,6 +23,7 @@ import {
   isolatedPnpmEnvironment,
   installProfileBundle,
   OFFICIAL_PLUGIN_MARKET_BUNDLE,
+  PROFILE_COMPATIBILITY_PATCHES,
   profileNeedsPnpmStoreMigration,
   profileBundleIsInstalled,
   profileBundlePaths,
@@ -47,15 +50,19 @@ const roots: string[] = [];
 const name = "@acme/dsh-demo";
 const version = "1.2.3";
 const workBuddyPeerVersions: Record<string, string> = {
-  "@deepseek-ai/dsh-attachment": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-host-webserver": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-llm-pi-ai": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-settings": "0.2.3-alpha.2",
-  "@deepseek-ai/cordis": "4.2.0-alpha.1",
-  "@deepseek-ai/dsh-llm": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-session": "0.2.3-alpha.2",
-  "@deepseek-ai/dsh-typert-protocol": "0.2.3-alpha.2",
-  "@deepseek-ai/schemastery": "3.20.0-alpha.1",
+  "@deepseek-ai/dsh-attachment": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-host-webserver": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-llm-pi-ai": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-settings": "0.3.0-rc.4",
+  "@deepseek-ai/cordis": "4.2.1",
+  "@deepseek-ai/dsh-llm": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-session": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-typert-protocol": "0.3.0-rc.4",
+  "@deepseek-ai/schemastery": "3.20.1",
+  "@deepseek-ai/dsh-client-connection": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-home-paths": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-mcp-client": "0.3.0-rc.4",
+  "@deepseek-ai/dsh-scope": "0.3.0-rc.4",
 };
 
 function versionForPeer(peer: string): string {
@@ -146,7 +153,8 @@ describe("desktop profile bundle installer", () => {
     expect(env.npm_config_store_dir).toBe(coreAgentPnpmStoreDir(root));
     expect(env.npm_config_cache_dir).toBe(join(root, "pnpm-home", "cache"));
     expect(env.PNPM_HOME).toBe(join(root, "pnpm-home"));
-    expect(env.npm_config_registry).toBe("https://registry.npmjs.org");
+    expect(env.npm_config_registry).toBe("https://registry.npmmirror.com");
+    expect(env.NODE_OPTIONS).toContain("--dns-result-order=ipv4first");
   });
 
   it("launches pnpm through bundled node.exe on windows, not the .cmd shim", () => {
@@ -372,7 +380,7 @@ describe("desktop profile bundle installer", () => {
 
   it("enables the single official plugin-market provider idempotently", () => {
     const { paths } = fixture();
-    const runtimeVersion = "0.2.3-alpha.2";
+    const runtimeVersion = "0.3.0-rc.4";
     expect(
       ensureOfficialPluginMarketBundle(paths.profileManifest, runtimeVersion),
     ).toBe(true);
@@ -414,7 +422,7 @@ describe("desktop profile bundle installer", () => {
       paths.compatibilityManifest,
       name,
       version,
-      "0.2.3-alpha.2",
+      "0.3.0-rc.4",
     );
     writeCompatibilityOverride(
       paths.compatibilityManifest,
@@ -425,7 +433,7 @@ describe("desktop profile bundle installer", () => {
     expect(
       JSON.parse(readFileSync(paths.compatibilityManifest, "utf8")),
     ).toEqual({
-      [`${name}@${version}`]: ["0.2.3-alpha.2", "0.2.4"],
+      [`${name}@${version}`]: ["0.3.0-rc.4", "0.2.4"],
     });
   });
 
@@ -493,9 +501,322 @@ describe("desktop profile bundle installer", () => {
     expect(second.patched).toEqual([]);
   });
 
+  it("applies a compatibility patch declared with a semver range", () => {
+    const bundleName = "@acme/ranged-bundle";
+    const bundleVersion = "0.1.14";
+    const root = mkdtempSync(join(tmpdir(), "coreagent-ranged-patch-"));
+    roots.push(root);
+    const paths = profileBundlePaths(root, bundleName);
+    const packageDir = join(
+      paths.profileDir,
+      "node_modules",
+      ...bundleName.split("/"),
+    );
+    mkdirSync(packageDir, { recursive: true });
+    writeFileSync(
+      paths.profileManifest,
+      JSON.stringify({
+        name: "coreagent-profile-coreagent-p0",
+        private: true,
+        dependencies: { [bundleName]: "^0.1.14" },
+      }),
+    );
+    writeFileSync(
+      join(packageDir, "package.json"),
+      JSON.stringify({ name: bundleName, version: bundleVersion }),
+    );
+    const source = "export const marker = 'before';\n";
+    const target = "export const marker = 'after';\n";
+    const sourcePath = join(packageDir, "index.js");
+    writeFileSync(sourcePath, source);
+    const digest = (value: string) =>
+      createHash("sha256").update(value).digest("hex");
+    const patches = [
+      {
+        id: "ranged-patch-test",
+        name: bundleName,
+        version: bundleVersion,
+        file: "index.js",
+        sourceSha256: digest(source),
+        targetSha256: digest(target),
+        source: source.trim(),
+        target: target.trim(),
+      },
+    ];
+
+    const first = repairProfileBundleCompatibility(root, undefined, patches);
+    expect(first).toEqual({ patched: ["ranged-patch-test"], failed: [] });
+    expect(readFileSync(sourcePath, "utf8")).toBe(target);
+
+    const second = repairProfileBundleCompatibility(root, undefined, patches);
+    expect(second).toEqual({ patched: [], failed: [] });
+  });
+
+  it("skips a ranged patch when a different compatible version is installed", () => {
+    const bundleName = "@acme/ranged-newer-bundle";
+    const root = mkdtempSync(join(tmpdir(), "coreagent-ranged-skip-"));
+    roots.push(root);
+    const paths = profileBundlePaths(root, bundleName);
+    const packageDir = join(
+      paths.profileDir,
+      "node_modules",
+      ...bundleName.split("/"),
+    );
+    mkdirSync(packageDir, { recursive: true });
+    writeFileSync(
+      paths.profileManifest,
+      JSON.stringify({
+        name: "coreagent-profile-coreagent-p0",
+        private: true,
+        dependencies: { [bundleName]: "^0.1.14" },
+      }),
+    );
+    writeFileSync(
+      join(packageDir, "package.json"),
+      JSON.stringify({ name: bundleName, version: "0.1.15" }),
+    );
+    const sourcePath = join(packageDir, "index.js");
+    writeFileSync(sourcePath, "untouched\n");
+    const patches = [
+      {
+        id: "ranged-skip-test",
+        name: bundleName,
+        version: "0.1.14",
+        file: "index.js",
+        sourceSha256: createHash("sha256").update("before\n").digest("hex"),
+        targetSha256: createHash("sha256").update("after\n").digest("hex"),
+        source: "before",
+        target: "after",
+      },
+    ];
+
+    const result = repairProfileBundleCompatibility(root, undefined, patches);
+    expect(result).toEqual({ patched: [], failed: [] });
+    expect(readFileSync(sourcePath, "utf8")).toBe("untouched\n");
+  });
+
+  it("fails closed for a ranged patch with a changed source hash", () => {
+    const bundleName = "@acme/ranged-changed-bundle";
+    const bundleVersion = "0.1.14";
+    const root = mkdtempSync(join(tmpdir(), "coreagent-ranged-drift-"));
+    roots.push(root);
+    const paths = profileBundlePaths(root, bundleName);
+    const packageDir = join(
+      paths.profileDir,
+      "node_modules",
+      ...bundleName.split("/"),
+    );
+    mkdirSync(packageDir, { recursive: true });
+    writeFileSync(
+      paths.profileManifest,
+      JSON.stringify({
+        name: "coreagent-profile-coreagent-p0",
+        private: true,
+        dependencies: { [bundleName]: "^0.1.14" },
+      }),
+    );
+    writeFileSync(
+      join(packageDir, "package.json"),
+      JSON.stringify({ name: bundleName, version: bundleVersion }),
+    );
+    const sourcePath = join(packageDir, "index.js");
+    writeFileSync(sourcePath, "changed upstream source\n");
+    const patches = [
+      {
+        id: "ranged-drift-test",
+        name: bundleName,
+        version: bundleVersion,
+        file: "index.js",
+        sourceSha256: createHash("sha256").update("expected\n").digest("hex"),
+        targetSha256: createHash("sha256").update("patched\n").digest("hex"),
+        source: "expected",
+        target: "patched",
+      },
+    ];
+
+    const result = repairProfileBundleCompatibility(root, undefined, patches);
+    expect(result.patched).toEqual([]);
+    expect(result.failed).toHaveLength(1);
+    expect(result.failed[0]?.message).toContain("哈希不匹配");
+    expect(readFileSync(sourcePath, "utf8")).toBe("changed upstream source\n");
+  });
+
+  it("keeps a missing ranged package as a patch failure", () => {
+    const bundleName = "@acme/ranged-missing-bundle";
+    const root = mkdtempSync(join(tmpdir(), "coreagent-ranged-missing-"));
+    roots.push(root);
+    const paths = profileBundlePaths(root, bundleName);
+    mkdirSync(paths.profileDir, { recursive: true });
+    writeFileSync(
+      paths.profileManifest,
+      JSON.stringify({
+        name: "coreagent-profile-coreagent-p0",
+        private: true,
+        dependencies: { [bundleName]: "^0.1.14" },
+      }),
+    );
+    const patches = [
+      {
+        id: "ranged-missing-test",
+        name: bundleName,
+        version: "0.1.14",
+        file: "index.js",
+        sourceSha256: createHash("sha256").update("before").digest("hex"),
+        targetSha256: createHash("sha256").update("after").digest("hex"),
+        source: "before",
+        target: "after",
+      },
+    ];
+
+    const result = repairProfileBundleCompatibility(root, undefined, patches);
+    expect(result.patched).toEqual([]);
+    expect(result.failed).toHaveLength(1);
+  });
+
+  it("uses memsearch defaults without spawning its CLI when no global config exists", async () => {
+    const patch = PROFILE_COMPATIBILITY_PATCHES.find(
+      (candidate) =>
+        candidate.id === "memsearch-default-config-fast-path-0.1.14",
+    );
+    if (patch === undefined) throw new Error("missing memsearch patch");
+
+    const root = mkdtempSync(join(tmpdir(), "coreagent-memsearch-patch-"));
+    roots.push(root);
+    const paths = profileBundlePaths(root, patch.name);
+    const packageDir = join(
+      paths.profileDir,
+      "node_modules",
+      ...patch.name.split("/"),
+    );
+    mkdirSync(join(packageDir, "lib"), { recursive: true });
+    writeFileSync(
+      paths.profileManifest,
+      JSON.stringify({
+        name: "coreagent-profile-coreagent-p0",
+        private: true,
+        dependencies: { [patch.name]: `^${patch.version}` },
+      }),
+    );
+    writeFileSync(
+      join(packageDir, "package.json"),
+      JSON.stringify({ name: patch.name, version: patch.version }),
+    );
+
+    const source = `import { existsSync } from "node:fs";
+import { join } from "node:path";
+export const testState = { home: "", calls: [], output: "", fail: false };
+function homedir() { return testState.home; }
+function execCommandSync(command, args) {
+  testState.calls.push({ command, args });
+  if (testState.fail) throw new Error("command failed");
+  return testState.output;
+}
+${patch.source}
+    const result = execCommandSync(memsearchCmd, ["config", "get", key]);
+    return { ok: true, value: result.trim() || null };
+  } catch {
+    return { ok: false, value: null };
+  }
+}
+export { readMemsearchConfigValue };
+`;
+    const target = source.replace(patch.source, patch.target);
+    expect(target).not.toBe(source);
+    const digest = (value: string) =>
+      createHash("sha256").update(value).digest("hex");
+    const sourcePath = join(packageDir, "index.mjs");
+    writeFileSync(sourcePath, source);
+
+    const result = repairProfileBundleCompatibility(root, undefined, [
+      {
+        ...patch,
+        file: "index.mjs",
+        sourceSha256: digest(source),
+        targetSha256: digest(target),
+      },
+    ]);
+    expect(result).toEqual({ patched: [patch.id], failed: [] });
+    expect(readFileSync(sourcePath, "utf8")).toBe(target);
+
+    const module = (await import(pathToFileURL(sourcePath).href)) as {
+      testState: {
+        home: string;
+        calls: Array<{ command: string; args: string[] }>;
+        output: string;
+        fail: boolean;
+      };
+      readMemsearchConfigValue: (
+        command: string,
+        key: string,
+      ) => { ok: boolean; value: string | null };
+    };
+    const home = join(root, "home");
+    mkdirSync(home, { recursive: true });
+    module.testState.home = home;
+
+    expect(
+      module.readMemsearchConfigValue(
+        "memsearch",
+        "plugins.dsh.summarize.provider",
+      ),
+    ).toEqual({ ok: true, value: null });
+    expect(
+      module.readMemsearchConfigValue(
+        "memsearch",
+        "plugins.dsh.summarize.model",
+      ),
+    ).toEqual({ ok: true, value: null });
+    expect(
+      module.readMemsearchConfigValue(
+        "memsearch",
+        "plugins.dsh.summarize.enabled",
+      ),
+    ).toEqual({ ok: true, value: "true" });
+    expect(
+      module.readMemsearchConfigValue("memsearch", "milvus.uri"),
+    ).toEqual({ ok: true, value: "~/.memsearch/milvus.db" });
+    expect(module.testState.calls).toEqual([]);
+
+    module.testState.output = "  configured  ";
+    expect(module.readMemsearchConfigValue("memsearch", "custom.key")).toEqual({
+      ok: true,
+      value: "configured",
+    });
+    expect(module.testState.calls).toEqual([
+      {
+        command: "memsearch",
+        args: ["config", "get", "custom.key"],
+      },
+    ]);
+
+    mkdirSync(join(home, ".memsearch"), { recursive: true });
+    writeFileSync(join(home, ".memsearch", "config.toml"), "[plugins.dsh.summarize]\n");
+    module.testState.calls = [];
+    module.testState.output = "  configured-model  ";
+    expect(
+      module.readMemsearchConfigValue(
+        "memsearch",
+        "plugins.dsh.summarize.model",
+      ),
+    ).toEqual({ ok: true, value: "configured-model" });
+    expect(module.testState.calls).toHaveLength(1);
+
+    module.testState.output = "   ";
+    expect(
+      module.readMemsearchConfigValue(
+        "memsearch",
+        "plugins.dsh.summarize.enabled",
+      ),
+    ).toEqual({ ok: true, value: null });
+    module.testState.fail = true;
+    expect(
+      module.readMemsearchConfigValue("memsearch", "plugins.dsh.summarize.model"),
+    ).toEqual({ ok: false, value: null });
+  });
+
   it("repairs the pinned WorkBuddy settings client declaration idempotently", () => {
     const bundleName = "dsh-connect-workbuddy";
-    const bundleVersion = "5.35.2";
+    const bundleVersion = "5.43.1";
     const root = mkdtempSync(join(tmpdir(), "coreagent-workbuddy-compat-"));
     roots.push(root);
     const paths = profileBundlePaths(root, bundleName);
@@ -605,7 +926,7 @@ describe("desktop profile bundle installer", () => {
       paths.profileDir,
       "node_modules",
       ".pnpm",
-      "dsh-connect-workbuddy@5.35.2_peerhash",
+      "dsh-connect-workbuddy@5.43.1_peerhash",
       "node_modules",
     );
     const vendorRoot = join(
@@ -695,7 +1016,7 @@ describe("desktop profile bundle installer", () => {
       paths.profileDir,
       "node_modules",
       ".pnpm",
-      "dsh-connect-workbuddy@5.35.2_peerhash",
+      "dsh-connect-workbuddy@5.43.1_peerhash",
       "node_modules",
     );
     const vendorRoot = join(
@@ -750,9 +1071,9 @@ describe("desktop profile bundle installer", () => {
     const root = mkdtempSync(join(tmpdir(), "coreagent-bridge-peer-links-"));
     roots.push(root);
     const appRoot = join(root, "app");
-    const bundleName = "@agents-anywhere/dsh-bridge-next";
+    const bundleName = "@agents-anywhere/dsh-agent-bridge";
     const bundleVersion =
-      "2.2.0-desktop.cb364f42d2f3f.r2afb7d8b";
+      "1.2.1";
     const paths = profileBundlePaths(root, bundleName);
     const virtualRoot = join(
       paths.profileDir,
@@ -769,8 +1090,10 @@ describe("desktop profile bundle installer", () => {
     );
     const peers = [
       "@deepseek-ai/cordis",
-      "@deepseek-ai/dsh-llm",
-      "@deepseek-ai/dsh-session",
+      "@deepseek-ai/dsh-client-connection",
+      "@deepseek-ai/dsh-home-paths",
+      "@deepseek-ai/dsh-mcp-client",
+      "@deepseek-ai/dsh-scope",
       "@deepseek-ai/dsh-typert-protocol",
       "@deepseek-ai/schemastery",
     ];
@@ -794,7 +1117,7 @@ describe("desktop profile bundle installer", () => {
     const first = repairAllPinnedBundlePeerLinks(appRoot, root);
     expect(first.failed).toEqual([]);
     expect(first.missing).toEqual([]);
-    expect(first.repaired).toHaveLength(10);
+    expect(first.repaired).toHaveLength(14);
     for (const peer of peers) {
       for (const linkRoot of [virtualRoot, vendorRoot]) {
         expect(
@@ -823,7 +1146,7 @@ describe("desktop profile bundle installer", () => {
       paths.profileDir,
       "node_modules",
       ".pnpm",
-      "dsh-armory@2.5.19_peerhash",
+      "dsh-armory@2.5.21_peerhash",
       "node_modules",
     );
     const vendorRoot = join(
@@ -844,11 +1167,11 @@ describe("desktop profile bundle installer", () => {
       "@deepseek-ai/dsh-typert-protocol",
     ];
     const pinnedVersions: Record<string, string> = {
-      "@deepseek-ai/cordis": "4.2.0-alpha.1",
-      "@deepseek-ai/cordis-plugin-loader": "1.2.0-alpha.1",
+      "@deepseek-ai/cordis": "4.2.1",
+      "@deepseek-ai/cordis-plugin-loader": "1.2.1",
     };
     const versionFor = (peer: string) =>
-      pinnedVersions[peer] ?? "0.2.3-alpha.2";
+      pinnedVersions[peer] ?? "0.3.0-rc.4";
     mkdirSync(virtualRoot, { recursive: true });
     mkdirSync(vendorRoot, { recursive: true });
     for (const peer of peers) {
@@ -952,7 +1275,7 @@ describe("desktop profile bundle installer", () => {
       paths.profileDir,
       "node_modules",
       ".pnpm",
-      "dsh-connect-workbuddy@5.35.2_peerhash",
+      "dsh-connect-workbuddy@5.43.1_peerhash",
       "node_modules",
       "@deepseek-ai",
       "dsh-settings",
@@ -1097,7 +1420,7 @@ describe("desktop profile bundle installer", () => {
       join(packageDir, "package.json"),
       JSON.stringify({
         name: "dsh-connect-workbuddy",
-        version: "5.35.2",
+        version: "5.43.1",
         dsh: { bundle: { patch: "./cordis.patch.yml" } },
       }),
     );
@@ -1105,7 +1428,7 @@ describe("desktop profile bundle installer", () => {
     expect(first.drift.join("\n")).toContain(
       "@ebony-vinyl/dsh-our-free-model",
     );
-    expect(first.drift.join("\n")).toContain("dsh-armory: pinned 2.5.19");
+    expect(first.drift.join("\n")).toContain("dsh-armory: pinned 2.5.21");
     const ledger = JSON.parse(
       readFileSync(first.path, "utf8"),
     ) as {
@@ -1117,15 +1440,14 @@ describe("desktop profile bundle installer", () => {
         compatibilityPatches: string[];
       }>;
     };
-    expect(ledger.dshVersion).toBe("0.2.3-alpha.2");
+    expect(ledger.dshVersion).toBe("0.3.0-rc.4");
     expect(
       ledger.bundles.find((row) => row.name === "dsh-connect-workbuddy"),
     ).toMatchObject({
-      version: "5.35.2",
-      installedVersion: "5.35.2",
-      compatibilityPatches: [
-        "connect-workbuddy-unpublished-settings-client-5.35.2",
-      ],
+      version: "5.43.1",
+      installedVersion: "5.43.1",
+      // 5.43.1 fixed the unpublished client-inject declaration upstream.
+      compatibilityPatches: [],
     });
     expect(
       ledger.bundles.find(
@@ -1134,25 +1456,37 @@ describe("desktop profile bundle installer", () => {
     ).toBeNull();
     expect(
       ledger.bundles.find(
-        (row) => row.name === "@agents-anywhere/dsh-bridge-next",
+        (row) => row.name === "@agents-anywhere/dsh-agent-bridge",
       ),
     ).toMatchObject({
-      version: "2.2.0-desktop.cb364f42d2f3f.r2afb7d8b",
+      version: "1.2.1",
       installedVersion: null,
       compatibilityPatches: [],
     });
     expect(
       ledger.bundles.find((row) => row.name === "dsh-armory"),
     ).toMatchObject({
-      version: "2.5.19",
+      version: "2.5.21",
       installedVersion: null,
       compatibilityPatches: [],
     });
+    const recordedAt = (JSON.parse(readFileSync(first.path, "utf8")) as {
+      recordedAt: string;
+    }).recordedAt;
+    const fixed = new Date(1_700_000_000_000);
+    utimesSync(first.path, fixed, fixed);
+    const mtimeBefore = statSync(first.path, { bigint: true }).mtimeNs;
+    const repeat = recordResidentCompatibility(root);
+    expect(repeat.drift.join("\n")).toContain("@ebony-vinyl/dsh-our-free-model");
     expect(
-      recordResidentCompatibility(root).drift.join("\n"),
-    ).toContain("@ebony-vinyl/dsh-our-free-model");
+      (JSON.parse(readFileSync(first.path, "utf8")) as { recordedAt: string })
+        .recordedAt,
+    ).toBe(recordedAt);
+    expect(statSync(first.path, { bigint: true }).mtimeNs).toBe(mtimeBefore);
+
     const second = recordResidentCompatibility(root, "0.2.4-alpha.1");
-    expect(second.drift.join("\n")).toContain("0.2.3-alpha.2");
+    expect(second.drift.join("\n")).toContain("0.3.0-rc.4");
+    expect(statSync(first.path).mtimeMs).toBeGreaterThan(fixed.getTime());
   });
 });
 
@@ -1190,7 +1524,7 @@ describe("install spec resolution and alternative distribution", () => {
 describe("pre-install compatibility judgement", () => {
   it("accepts a DSH engine range that covers the pinned baseline", () => {
     expect(
-      assessBundleCompatibility({ engines: { dsh: ">=0.1.7-rc.1 <0.3.0-0" } }),
+      assessBundleCompatibility({ engines: { dsh: ">=0.1.7-rc.1 <0.4.0-0" } }),
     ).toMatchObject({ compatible: true });
   });
 
@@ -1212,7 +1546,7 @@ describe("pre-install compatibility judgement", () => {
     const message = compatibilityConflictMessage(name, version, ">=0.3.0");
     expect(message).toContain(name);
     expect(message).toContain(">=0.3.0");
-    expect(message).toContain("0.2.3-alpha.2");
+    expect(message).toContain("0.3.0-rc.4");
     expect(message).toContain("已阻止安装");
   });
 });
@@ -1285,6 +1619,65 @@ describe("friendly install failure classification", () => {
     const message = notPublishedMessage(name, version, "https://github.com/a/b");
     expect(message).toContain("https://github.com/a/b");
     expect(message).toContain("Profile 与 Runtime 不受影响");
+  });
+});
+
+describe("official DSH connector install", () => {
+  it("installs a non-bundle connector as a plain dependency and normalizes the staging version", async () => {
+    const connectorName = "@deepseek-ai/dsh-wecom";
+    const baseline = "0.3.0-rc.4";
+    const root = mkdtempSync(join(tmpdir(), "coreagent-connector-install-"));
+    roots.push(root);
+    const paths = profileBundlePaths(root, connectorName);
+    mkdirSync(join(paths.profileDir, "node_modules"), { recursive: true });
+    writeFileSync(
+      paths.profileManifest,
+      JSON.stringify({
+        name: "coreagent-profile-coreagent-p0",
+        private: true,
+        dependencies: {},
+        dsh: { profile: { bundles: ["@deepseek-ai/dsh-base"] } },
+      }),
+    );
+    const appRoot = join(root, "app");
+    mkdirSync(join(appRoot, "vendor", "pnpm", "bin"), { recursive: true });
+    writeFileSync(join(appRoot, "vendor", "pnpm", "bin", "pnpm"), "");
+    mkdirSync(join(appRoot, "plugins", "coreagent-runtime"), { recursive: true });
+
+    const result = await installProfileBundle({
+      appRoot,
+      coreAgentHome: root,
+      // The connector catalogue can resolve to the bundle-less staging placeholder.
+      request: { name: connectorName, version: "0.0.0-stage" },
+      registryPreflight: availablePreflight,
+      pnpmRunner: async (options) => {
+        const packageDir = join(
+          options.cwd,
+          "node_modules",
+          ...connectorName.split("/"),
+        );
+        mkdirSync(packageDir, { recursive: true });
+        // Real baseline connector ships a cordis patch but no dsh.bundle layer.
+        writeFileSync(
+          join(packageDir, "package.json"),
+          JSON.stringify({ name: connectorName, version: baseline }),
+        );
+        writeFileSync(
+          join(options.cwd, "node_modules", ".modules.yaml"),
+          "layoutVersion: 5\n",
+        );
+        writeFileSync(join(options.cwd, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+      },
+    });
+
+    expect(result.ok).toBe(true);
+    const profile = JSON.parse(readFileSync(paths.profileManifest, "utf8")) as {
+      dependencies: Record<string, string>;
+      dsh?: { profile?: { bundles?: string[] } };
+    };
+    // Normalized to the baseline and recorded as a plain dependency, not a bundle layer.
+    expect(profile.dependencies[connectorName]).toBe(baseline);
+    expect(profile.dsh?.profile?.bundles ?? []).not.toContain(connectorName);
   });
 });
 

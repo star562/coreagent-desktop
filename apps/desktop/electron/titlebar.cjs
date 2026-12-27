@@ -28,9 +28,9 @@ const TITLEBAR_STYLE_ID = "coreagent-windows-titlebar-style";
 const MACOS_CHROME_STYLE_ID = "coreagent-macos-chrome-style";
 const MODAL_OPEN_ATTRIBUTE = "data-coreagent-modal-open";
 
-/** Controls that keep their pointer path even when they sit under the strip.
- * The rule is page-wide on purpose: Chromium does not clip app-regions to a
- * scrollport, so a scrolled-away button must still subtract its own box. */
+/** Controls inside a real drag row, plus explicit opt-outs. A page-wide rule
+ * lets scrolled-away buttons keep a no-drag box over the caption row, because
+ * Chromium does not clip app-regions to a scrollport. */
 const CAPTION_CONTROL_SELECTOR = [
   "button",
   "a",
@@ -49,6 +49,12 @@ const CAPTION_CONTROL_SELECTOR = [
   '[role="combobox"]',
   '[role="textbox"]',
 ].join(", ");
+
+const DRAG_HOST_SELECTOR =
+  "[data-window-drag], [data-window-drag-controls]";
+const EXPLICIT_NO_DRAG_SELECTOR =
+  "[data-window-drag-exclude], [data-dsh-no-drag], [data-coreagent-no-drag]";
+const RECALL_ATTRIBUTE = "data-window-drag-recall";
 
 /** Harness reserves the caption row from this marker plus the CSS variable.
  * @param {Document} document */
@@ -89,12 +95,7 @@ function windowsTitlebarCss() {
       user-select: none;
       -webkit-app-region: drag;
     }
-    ${CAPTION_CONTROL_SELECTOR} {
-      -webkit-app-region: no-drag !important;
-    }
-    [data-window-drag] :is(${CAPTION_CONTROL_SELECTOR}) {
-      -webkit-app-region: no-drag !important;
-    }
+    ${captionNoDragCss()}
     html[${MODAL_OPEN_ATTRIBUTE}] #${DRAG_REGION_ID} {
       display: none !important;
     }
@@ -103,21 +104,114 @@ function windowsTitlebarCss() {
 
 /** Drag rules for the harness caption surfaces, platform-neutral so they
  * apply while the harness stays in web mode. */
+function captionNoDragCss() {
+  return `
+    :is(${DRAG_HOST_SELECTOR}) :is(${CAPTION_CONTROL_SELECTOR}),
+    ${EXPLICIT_NO_DRAG_SELECTOR} {
+      -webkit-app-region: no-drag !important;
+    }
+  `;
+}
+
 function dragSurfaceCss() {
   return `
     [data-window-drag] {
       -webkit-app-region: drag;
     }
-    ${CAPTION_CONTROL_SELECTOR} {
-      -webkit-app-region: no-drag !important;
-    }
-    [data-window-drag] :is(${CAPTION_CONTROL_SELECTOR}) {
-      -webkit-app-region: no-drag !important;
-    }
+    ${captionNoDragCss()}
     html[${MODAL_OPEN_ATTRIBUTE}] [data-window-drag] {
       -webkit-app-region: no-drag !important;
     }
   `;
+}
+
+/**
+ * Chromium keeps a sticky `-webkit-app-region` box in scroll coordinates.
+ * After a drag row sticks, native hit-testing can drift away from the painted
+ * header until a resize rebuilds every region. Toggling the harness recall
+ * attribute on the row rebuilds it once scrolling settles.
+ * @param {Document} document
+ * @param {(callback: () => void) => number} [scheduleFrame]
+ * @param {(handle: number) => void} [cancelFrame]
+ */
+function installScrollDragRegionRefresh(
+  document,
+  scheduleFrame,
+  cancelFrame,
+) {
+  const view = document.defaultView;
+  const schedule =
+    scheduleFrame ??
+    ((callback) =>
+      view ? view.requestAnimationFrame(callback) : setTimeout(callback, 16));
+  const cancel =
+    cancelFrame ??
+    ((handle) => {
+      if (view) view.cancelAnimationFrame(handle);
+      else clearTimeout(handle);
+    });
+
+  let outerFrame;
+  let innerFrame;
+  const pending = new Set();
+
+  const recall = () => {
+    innerFrame = undefined;
+    const batch = [];
+    for (const element of pending) {
+      if (element.isConnected === false) continue;
+      batch.push(element);
+    }
+    pending.clear();
+    for (const element of batch) element.setAttribute(RECALL_ATTRIBUTE, "");
+    schedule(() => {
+      for (const element of batch) element.removeAttribute(RECALL_ATTRIBUTE);
+    });
+  };
+
+  const onScroll = (event) => {
+    const scroller = asFrameTarget(event.target);
+    if (scroller === undefined) return;
+    const hosts = dragHosts(scroller);
+    if (hosts.length === 0) return;
+    for (const host of hosts) pending.add(host);
+    if (outerFrame !== undefined) cancel(outerFrame);
+    if (innerFrame !== undefined) cancel(innerFrame);
+    innerFrame = undefined;
+    outerFrame = schedule(() => {
+      outerFrame = undefined;
+      innerFrame = schedule(recall);
+    });
+  };
+
+  document.addEventListener("scroll", onScroll, true);
+  return () => {
+    document.removeEventListener("scroll", onScroll, true);
+    if (outerFrame !== undefined) cancel(outerFrame);
+    if (innerFrame !== undefined) cancel(innerFrame);
+    for (const element of pending) element.removeAttribute(RECALL_ATTRIBUTE);
+    pending.clear();
+  };
+}
+
+function dragHosts(scroller) {
+  const hosts = [];
+  if (scroller.hasAttribute("data-window-drag")) hosts.push(scroller);
+  for (const node of scroller.querySelectorAll("[data-window-drag]")) {
+    hosts.push(node);
+  }
+  return hosts;
+}
+
+function asFrameTarget(value) {
+  if (value === null || typeof value !== "object") return undefined;
+  if (
+    typeof value.hasAttribute !== "function" ||
+    typeof value.querySelectorAll !== "function"
+  ) {
+    return undefined;
+  }
+  return value;
 }
 
 /** macOS: hiddenInset keeps the native traffic lights; the harness caption
@@ -134,6 +228,7 @@ function installMacosDragRegion(document) {
     style.textContent = dragSurfaceCss();
     document.head.appendChild(style);
     trackModals(document);
+    installScrollRefreshOnce(document);
   };
   install();
   if (!document.body) {
@@ -160,6 +255,7 @@ function installWindowsTitlebar(document, bridge) {
       document.body.appendChild(dragRegion);
     }
     trackModals(document);
+    installScrollRefreshOnce(document);
     syncTheme(document, bridge);
     const themeObserver = new MutationObserver(() =>
       syncTheme(document, bridge),
@@ -174,6 +270,15 @@ function installWindowsTitlebar(document, bridge) {
   };
   if (document.body) install();
   else document.addEventListener("DOMContentLoaded", install, { once: true });
+}
+
+const scrollRefreshInstalled = new WeakSet();
+
+/** @param {Document} document */
+function installScrollRefreshOnce(document) {
+  if (scrollRefreshInstalled.has(document)) return;
+  scrollRefreshInstalled.add(document);
+  installScrollDragRegionRefresh(document);
 }
 
 /** @param {Document} document */
@@ -258,4 +363,5 @@ exports.windowsTitlebarCss = windowsTitlebarCss;
 exports.dragSurfaceCss = dragSurfaceCss;
 exports.installMacosDragRegion = installMacosDragRegion;
 exports.installWindowsTitlebar = installWindowsTitlebar;
+exports.installScrollDragRegionRefresh = installScrollDragRegionRefresh;
 exports.documentIsDark = documentIsDark;

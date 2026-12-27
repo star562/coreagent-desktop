@@ -1,6 +1,15 @@
 - id: ui-brand-official
   disabled: true
 
+# Prefer the domestic mirror for official plugin/connector installs, while
+# keeping npm's own registry as the fallback when a package is missing there.
+- id: plugin-manager
+  config:
+    registry: https://registry.npmmirror.com
+    fallbackRegistries:
+      - https://registry.npmmirror.com
+      - https://registry.npmjs.org
+
 # The official experimental bundle owns the plugin-market service. CoreAgent
 # patches that row instead of inserting a second provider with the same service
 # name; enabling the official bundle later must not fail with an EEXIST error.

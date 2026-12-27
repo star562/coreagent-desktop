@@ -34,6 +34,9 @@ jobs:
       - name: Prepare vendored Node
         run: pnpm setup:node
 
+      - name: Prepare vendored agent bridge
+        run: node scripts/vendor_dsh_agent_bridge.mjs
+
       - name: Build and unit tests
         run: pnpm test
 

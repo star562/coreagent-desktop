@@ -12,11 +12,92 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   ensureDefaultWorkspace,
+  patchOfficialConnectorInstall,
   registerSkillCreator,
+  restoreConnectors,
   restoreExperts,
 } from "../plugins/coreagent-runtime/src/index.js";
 
 describe("CoreAgent runtime bundle", () => {
+  it("normalizes official connector staging specs through the typert dispatch", () => {
+    const calls: Array<{
+      method: string;
+      spec: unknown;
+      options?: unknown;
+      signal?: unknown;
+    }> = [];
+    // Mimic the upstream TypertRemoteService: inspect and installBundle live
+    // on the prototype and the remote dispatcher resolves them with
+    // Reflect.get on the live instance, so own-property wrappers must
+    // intercept both preflight and installation calls.
+    class PluginManager {
+      inspect(spec: unknown, options?: unknown, signal?: unknown) {
+        calls.push({ method: "inspect", spec, options, signal });
+        return { status: "accepted", bundle: true };
+      }
+      installBundle(spec: unknown, options?: unknown) {
+        calls.push({ method: "installBundle", spec, options });
+        return { ok: true };
+      }
+    }
+    const manager = new PluginManager();
+    const ctx = {
+      get: (name: string) => (name === "pluginManager" ? manager : undefined),
+      effect: () => () => undefined,
+    };
+    patchOfficialConnectorInstall(ctx as never);
+
+    const registry = { registry: "https://registry.example.test" };
+    const signal = new AbortController().signal;
+    const dispatchInspect = (spec: string) =>
+      Reflect.get(manager, "inspect").apply(manager, [spec, registry, signal]);
+    const dispatchInstall = (spec: string) =>
+      Reflect.get(manager, "installBundle").apply(manager, [spec, {}]);
+
+    dispatchInspect("@deepseek-ai/dsh-feishu@0.0.0-stage");
+    dispatchInstall("@deepseek-ai/dsh-wecom@0.0.0-stage");
+    dispatchInspect("@deepseek-ai/dsh-dingtalk@^0.0.0-stage");
+    dispatchInstall("@deepseek-ai/dsh-wecom@0.3.0-rc.4");
+    dispatchInspect("@acme/dsh-demo@0.0.0-stage");
+    dispatchInstall("dsh-armory@2.5.21");
+
+    expect(calls).toEqual([
+      {
+        method: "inspect",
+        spec: "@deepseek-ai/dsh-feishu@0.3.0-rc.4",
+        options: registry,
+        signal,
+      },
+      {
+        method: "installBundle",
+        spec: "@deepseek-ai/dsh-wecom@0.3.0-rc.4",
+        options: {},
+      },
+      {
+        method: "inspect",
+        spec: "@deepseek-ai/dsh-dingtalk@0.3.0-rc.4",
+        options: registry,
+        signal,
+      },
+      {
+        method: "installBundle",
+        spec: "@deepseek-ai/dsh-wecom@0.3.0-rc.4",
+        options: {},
+      },
+      {
+        method: "inspect",
+        spec: "@acme/dsh-demo@0.0.0-stage",
+        options: registry,
+        signal,
+      },
+      {
+        method: "installBundle",
+        spec: "dsh-armory@2.5.21",
+        options: {},
+      },
+    ]);
+  });
+
   it("registers the default workspace once", async () => {
     const home = mkdtempSync(join(tmpdir(), "coreagent-workspace-"));
     const created: string[] = [];
@@ -111,6 +192,70 @@ describe("CoreAgent runtime bundle", () => {
     expect(content).toContain('  icon: "document"');
     expect(content).toContain('  color: "blue"');
   });
+
+  it("registers every MCP connector with on-demand tool loading", () => {
+    const home = mkdtempSync(join(tmpdir(), "coreagent-connectors-"));
+    const registrations: Array<{
+      name: string;
+      entry: { toolLoading?: string };
+    }> = [];
+    const ctx = {
+      logger: () => undefined,
+      mcpManager: {
+        register(name: string, entry: { toolLoading?: string }) {
+          registrations.push({ name, entry });
+          return () => undefined;
+        },
+        list: () => [],
+      },
+      effect(callback: () => () => void) {
+        return callback();
+      },
+    };
+
+    try {
+      const coreagentDir = join(home, "coreagent");
+      mkdirSync(coreagentDir, { recursive: true });
+      writeFileSync(
+        join(coreagentDir, "connectors.json"),
+        JSON.stringify({
+          connectors: [
+            {
+              id: "local",
+              name: "Local",
+              serverName: "local-server",
+              transport: "stdio",
+              command: "node",
+              args: ["server.js"],
+              enabled: true,
+            },
+            {
+              id: "remote",
+              name: "Remote",
+              serverName: "remote-server",
+              transport: "streamable-http",
+              url: "https://example.com/mcp",
+              enabled: true,
+            },
+          ],
+        }),
+      );
+
+      const stop = restoreConnectors(ctx as never, home, new Map());
+      try {
+        expect(registrations).toHaveLength(2);
+        expect(
+          registrations.every(
+            (registration) => registration.entry.toolLoading === "on-demand",
+          ),
+        ).toBe(true);
+      } finally {
+        stop();
+      }
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("CoreAgent expert readiness", () => {
@@ -195,6 +340,112 @@ describe("CoreAgent expert readiness", () => {
       } finally {
         stop();
       }
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("CoreAgent runtime watcher resilience", () => {
+  it("keeps starting when the experts watcher throws EMFILE", async () => {
+    const home = mkdtempSync(join(tmpdir(), "coreagent-expert-emfile-"));
+    const errors: unknown[] = [];
+    const ctx = {
+      logger: (error: unknown) => {
+        errors.push(error);
+      },
+    };
+    try {
+      const stop = await restoreExperts(ctx as never, home, () => {
+        const error = new Error("EMFILE: too many open files") as NodeJS.ErrnoException;
+        error.code = "EMFILE";
+        throw error;
+      });
+      try {
+        expect(errors).toHaveLength(1);
+        expect((errors[0] as NodeJS.ErrnoException).code).toBe("EMFILE");
+      } finally {
+        expect(() => stop()).not.toThrow();
+      }
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("listens for expert watcher errors and survives close failures", async () => {
+    const home = mkdtempSync(join(tmpdir(), "coreagent-expert-watcher-"));
+    const errors: unknown[] = [];
+    const ctx = {
+      logger: (error: unknown) => {
+        errors.push(error);
+      },
+    };
+    let errorListener: ((error: Error) => void) | undefined;
+    let closeCalls = 0;
+    try {
+      const stop = await restoreExperts(ctx as never, home, () => ({
+        on(event, listener) {
+          if (event === "error") errorListener = listener;
+          return undefined;
+        },
+        close() {
+          closeCalls += 1;
+          throw new Error("close failed");
+        },
+      }));
+      expect(errorListener).toBeTypeOf("function");
+      errorListener?.(new Error("watch failed"));
+      expect(errors.map((error) => (error as Error).message)).toEqual([
+        "watch failed",
+      ]);
+      expect(() => stop()).not.toThrow();
+      expect(closeCalls).toBe(1);
+      expect(errors.map((error) => (error as Error).message)).toContain(
+        "close failed",
+      );
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps connector shutdown safe when the watcher close throws", () => {
+    const home = mkdtempSync(join(tmpdir(), "coreagent-connector-close-"));
+    const errors: unknown[] = [];
+    const ctx = {
+      logger: (error: unknown) => {
+        errors.push(error);
+      },
+      mcpManager: {
+        register: () => () => undefined,
+        list: () => [],
+      },
+      effect(callback: () => () => void) {
+        return callback();
+      },
+    };
+    try {
+      mkdirSync(join(home, "coreagent"), { recursive: true });
+      writeFileSync(
+        join(home, "coreagent", "connectors.json"),
+        JSON.stringify({ connectors: [] }),
+      );
+      const stop = restoreConnectors(
+        ctx as never,
+        home,
+        new Map(),
+        () => ({
+          on() {
+            return undefined;
+          },
+          close() {
+            throw new Error("close failed");
+          },
+        }),
+      );
+      expect(() => stop()).not.toThrow();
+      expect(errors.map((error) => (error as Error).message)).toContain(
+        "close failed",
+      );
     } finally {
       rmSync(home, { recursive: true, force: true });
     }

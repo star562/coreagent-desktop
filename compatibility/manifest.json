@@ -1,12 +1,12 @@
 {
   "manifestVersion": 2,
-  "dshVersion": "0.2.3-alpha.2",
-  "cordisVersion": "4.2.0-alpha.1",
+  "dshVersion": "0.3.0-rc.4",
+  "cordisVersion": "4.2.1",
   "cordisPlugins": {
-    "@deepseek-ai/cordis-plugin-group": "1.2.0-alpha.1",
-    "@deepseek-ai/cordis-plugin-include": "1.2.0-alpha.1",
-    "@deepseek-ai/cordis-plugin-loader": "1.2.0-alpha.1",
-    "@deepseek-ai/cordis-plugin-timer": "1.3.0-alpha.1"
+    "@deepseek-ai/cordis-plugin-group": "1.2.1",
+    "@deepseek-ai/cordis-plugin-include": "1.2.1",
+    "@deepseek-ai/cordis-plugin-loader": "1.2.1",
+    "@deepseek-ai/cordis-plugin-timer": "1.3.1"
   },
   "nodeVersion": "24.22.3",
   "electronMajor": 44,
@@ -19,10 +19,10 @@
   "extensionBundle": {
     "name": "@coreagent/runtime-bundle",
     "files": {
-      "package.json": "be536fef08613545a0178171f569995c960f85c22c06324b035c300501ad3d5d",
-      "cordis.patch.yml": "5593669b3577b2e1760026e8e8c37a38d929f77f29af03c01e93cb64d71e9b42",
-      "dist/index.js": "0b285ae1bb8f286cc69cec402cde2d30ab4e688f8c3ddeb7d4683e934ea879bb",
-      "dist/client.js": "4985511a2e53be44a3e6838622e9f685302b72ec52154864d1edb21b1009a8c8"
+      "package.json": "4c22705f6ec78aa5c5d5ad6140ddbe7d547b3ac4962823c77ec5ba100b40af41",
+      "cordis.patch.yml": "abe069490ae97631a9f7490e5f82df847e02b1cfae32ac6eb0c44b99d2992a81",
+      "dist/index.js": "7847d69c1465334a37ead0c3d64874ebfe1f853668e1220e15c3bcd0ea70fd97",
+      "dist/client.js": "b642496f98e4b661914da630f31caff855c11e97e9bfc573515b89d3104c783c"
     }
   },
   "patchTargets": [
@@ -44,19 +44,19 @@
   ],
   "residentBundles": [
     {
-      "name": "@agents-anywhere/dsh-bridge-next",
-      "version": "2.2.0-desktop.cb364f42d2f3f.r2afb7d8b",
-      "dshVersion": "0.2.3-alpha.2"
+      "name": "@agents-anywhere/dsh-agent-bridge",
+      "version": "1.2.1",
+      "dshVersion": "0.3.0-rc.4"
     },
     {
       "name": "dsh-connect-workbuddy",
-      "version": "5.35.2",
-      "dshVersion": "0.2.3-alpha.2"
+      "version": "5.43.1",
+      "dshVersion": "0.3.0-rc.4"
     },
     {
       "name": "dsh-armory",
-      "version": "2.5.19",
-      "dshVersion": "0.2.3-alpha.2"
+      "version": "2.5.21",
+      "dshVersion": "0.3.0-rc.4"
     }
   ],
   "remoteContracts": [
@@ -80,9 +80,15 @@
     },
     {
       "service": "session",
-      "package": "@deepseek-ai/dsh-client-ui-settings-models",
+      "package": "@deepseek-ai/dsh-client-ui-model-selection",
       "file": "lib/client.js",
       "marker": "remote.session"
+    },
+    {
+      "service": "models",
+      "package": "@deepseek-ai/dsh-api-settings-controller",
+      "file": "lib/typert.remote-client.js",
+      "marker": "models/catalog"
     },
     {
       "service": "llm",
@@ -102,5 +108,5 @@
     "field": "welcomeNoticeVersion",
     "version": "2026-09-28.1"
   },
-  "testedAt": "2026-12-02"
+  "testedAt": "2026-12-23"
 }

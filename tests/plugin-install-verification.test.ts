@@ -664,7 +664,7 @@ describe("plugin market install verification", () => {
       name: "@ebony-vinyl/dsh-our-free-model",
       installed: true,
       enabled: true,
-      version: "2.9.2",
+      version: "3.1.5",
       rows: [{ entryId: "free-model-entry" }],
     };
 
@@ -686,7 +686,7 @@ describe("plugin market install verification", () => {
       ).toEqual({
         installed: true,
         enabled: false,
-        version: "2.9.2",
+        version: "3.1.5",
         label: "已安装，未启用",
         tone: "different",
       });
@@ -704,7 +704,7 @@ describe("plugin market install verification", () => {
       ).toEqual({
         installed: true,
         enabled: false,
-        version: "2.9.2",
+        version: "3.1.5",
         label: "加载异常",
         tone: "incompatible",
       });
@@ -714,7 +714,7 @@ describe("plugin market install verification", () => {
       expect(testing.freeModelBundleStatus([freeModelBundle])).toEqual({
         installed: true,
         enabled: true,
-        version: "2.9.2",
+        version: "3.1.5",
         label: "已安装",
         tone: "installed",
       });

@@ -38,7 +38,7 @@ function makeAppRoot(): string {
   const root = mkdtempSync(join(tmpdir(), "coreagent-free-search-"));
   roots.push(root);
   const bundleRoot = join(root, "plugins", "coreagent-runtime");
-  const bridgeRoot = join(root, "plugins", "dsh-bridge-next");
+  const bridgeRoot = join(root, "plugins", "dsh-agent-bridge");
   mkdirSync(join(bundleRoot, "dist"), { recursive: true });
   mkdirSync(bridgeRoot, { recursive: true });
   mkdirSync(join(root, "compatibility"), { recursive: true });
@@ -66,8 +66,8 @@ function makeAppRoot(): string {
   const manifest = {
     manifestVersion: 2,
     dshVersion: CORE_AGENT_DSH_BASELINE,
-    cordisVersion: "4.2.0-alpha.1",
-    cordisPlugins: { "@deepseek-ai/cordis-plugin-loader": "1.2.0-alpha.1" },
+    cordisVersion: "4.2.1",
+    cordisPlugins: { "@deepseek-ai/cordis-plugin-loader": "1.2.1" },
     nodeVersion: "24.22.3",
     electronMajor: 39,
     bundles: [
@@ -113,7 +113,7 @@ afterEach(() => {
 describe("free-search default wiring", () => {
   it("pins dsh-free-search as a resident bundle at the verified DSH baseline", () => {
     expect(DEFAULT_FREE_SEARCH_BUNDLE.name).toBe("dsh-free-search");
-    expect(DEFAULT_FREE_SEARCH_BUNDLE.version).toBe("0.9.88");
+    expect(DEFAULT_FREE_SEARCH_BUNDLE.version).toBe("1.4.5");
     expect(DEFAULT_FREE_SEARCH_BUNDLE.runtimeVersion).toBe(
       CORE_AGENT_DSH_BASELINE,
     );
@@ -131,7 +131,7 @@ describe("free-search default wiring", () => {
       workspace: paths.workspace,
     });
     const compatibility = readJson(join(profileDir, "compatibility.json"));
-    expect(compatibility["dsh-free-search@0.9.88"]).toContain(
+    expect(compatibility["dsh-free-search@1.4.5"]).toContain(
       CORE_AGENT_DSH_BASELINE,
     );
   });
@@ -147,7 +147,7 @@ describe("free-search default wiring", () => {
       JSON.stringify({
         name: "coreagent-profile-coreagent-p0",
         private: true,
-        dependencies: { "dsh-free-search": "0.9.88" },
+        dependencies: { "dsh-free-search": "1.4.5" },
         dsh: { profile: { bundles: ["@deepseek-ai/dsh-base"] } },
       }),
     );
@@ -157,7 +157,7 @@ describe("free-search default wiring", () => {
     const manifest = readJson(join(profileDir, "package.json"));
     expect(manifest.dsh.profile.bundles).toContain("dsh-free-search");
     const compatibility = readJson(join(profileDir, "compatibility.json"));
-    expect(compatibility["dsh-free-search@0.9.88"]).toContain(
+    expect(compatibility["dsh-free-search@1.4.5"]).toContain(
       CORE_AGENT_DSH_BASELINE,
     );
 

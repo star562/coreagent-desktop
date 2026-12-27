@@ -17,7 +17,7 @@
     "@coreagent/contracts": "workspace:*",
     "@coreagent/path-policy": "workspace:*",
     "@coreagent/runtime-supervisor": "workspace:*",
-    "@deepseek-ai/dsh": "0.2.3-alpha.2",
+    "@deepseek-ai/dsh": "0.3.0-rc.4",
     "yaml": "^2.9.1",
     "zod": "^3.25.76"
   }

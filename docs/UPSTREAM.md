@@ -5,9 +5,9 @@ CoreAgent 固定上游运行时栈。升级必须可验证、可回滚，不能�
 
 | 组件 | 当前基线 | 权威来源 |
 | --- | --- | --- |
-| DSH | `0.2.3-alpha.2` | `pnpm-lock.yaml`、runtime-supervisor 依赖 |
+| DSH | `0.3.0-rc.4` | `pnpm-lock.yaml`、runtime-supervisor 依赖 |
 | Runtime Node | `24.22.3` | `scripts/setup_node_runtime.sh` |
-| Electron | `39.x` | `apps/desktop/package.json`、`pnpm-lock.yaml` |
+| Electron | `44.x` | `apps/desktop/package.json`、`pnpm-lock.yaml` |
 | pnpm | `9.15.0` | 根 `packageManager` |
 
 ## 兼容契约

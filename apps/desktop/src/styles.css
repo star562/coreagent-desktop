@@ -75,13 +75,6 @@ button:disabled {
   opacity: 0.48;
 }
 
-button,
-a,
-input,
-textarea {
-  -webkit-app-region: no-drag;
-}
-
 button:focus-visible,
 textarea:focus-visible {
   outline: 2px solid rgba(47, 116, 95, 0.45);
@@ -150,11 +143,11 @@ textarea:focus-visible {
     linear-gradient(180deg, rgba(255, 255, 255, 0.4), transparent 22%),
     var(--sidebar);
   overflow: hidden;
-  -webkit-app-region: drag;
 }
 
 .sidebar-drag-zone {
   flex: 0 0 55px;
+  -webkit-app-region: drag;
 }
 
 .brand {

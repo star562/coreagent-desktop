@@ -64,10 +64,10 @@ describe("packaged tree prune", () => {
     const root = mkdtempSync(join(tmpdir(), "coreagent-prune-"));
     const macProvider = makePackage(
       root,
-      join(".pnpm", "@deepseek-ai+dsh-cua-macos@0.2.3-alpha.2", "node_modules", "@deepseek-ai", "dsh-cua-macos"),
+      join(".pnpm", "@deepseek-ai+dsh-cua-macos@0.3.0-rc.4", "node_modules", "@deepseek-ai", "dsh-cua-macos"),
       {
         name: "@deepseek-ai/dsh-cua-macos",
-        version: "0.2.3-alpha.2",
+        version: "0.3.0-rc.4",
         files: ["lib/index.js", "native/bin"],
       },
     );

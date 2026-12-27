@@ -1,80 +1,83 @@
-import { createRequire } from "node:module";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { _electron as electron } from "playwright-core";
+import {
+  fetchOpenAiCompatibleModel,
+  upsertOpenAiCompatibleProviderConfig,
+  writeCredentialRef,
+} from "../packages/runtime-supervisor/src/local-model-config.js";
 
-// End-to-end check of Settings > 本地模型: probe /v1/models, write provider
-// config + credential, reload runtime, and verify the profile patch result.
+// Generic CLI check for the OpenAI-compatible probe + config merge path.
+// Configure CORECONA_MODEL_BASE_URL and optionally CORECONA_MODEL_KEY,
+// CORECONA_MODEL_ID and CORECONA_MODEL_ROUTE. The output never contains the
+// raw credential.
+const baseURL = process.env.CORECONA_MODEL_BASE_URL?.trim() ?? "";
+if (baseURL === "") {
+  console.error(
+    "Usage: CORECONA_MODEL_BASE_URL=http(s)://host:port/v1 [CORECONA_MODEL_KEY=...] [CORECONA_MODEL_ID=...] [CORECONA_MODEL_ROUTE=...] node --import tsx scripts/probe_local_model_config.ts",
+  );
+  process.exit(1);
+}
 
 const appRoot = join(import.meta.dirname, "..");
-const base = mkdtempSync(join(tmpdir(), "coreagent-localcfg-"));
-const home = process.env.CORECONA_TEST_HOME?.trim() || join(base, "CoreAgent-Dev");
-const userData = join(base, "electron-user-data");
-mkdirSync(join(home, "workspace"), { recursive: true });
-mkdirSync(userData, { recursive: true });
-const executable = createRequire(
-  join(appRoot, "apps", "desktop", "package.json"),
-)("electron") as string;
+const tempRoot = mkdtempSync(join(tmpdir(), "coreagent-localcfg-"));
+const profilePatch = join(
+  tempRoot,
+  "profiles",
+  "coreagent-p0",
+  "cordis.patch.yml",
+);
+const credentialsPath = join(tempRoot, ".credentials.yaml");
+mkdirSync(join(tempRoot, "profiles", "coreagent-p0"), { recursive: true });
+writeFileSync(profilePatch, "[]\n", { mode: 0o600 });
 
-const app = await electron.launch({
-  executablePath: executable,
-  args: [`--user-data-dir=${userData}`, join(appRoot, "apps", "desktop")],
-  cwd: appRoot,
-  env: {
-    ...process.env,
-    CORECONA_HOME: home,
-    CORECONA_CAPTURE: "1",
-    CORECONA_ALLOW_UNVERIFIED_DSH: "1",
-  },
-  timeout: 60_000,
-});
-app.process().stderr?.on("data", (c) => process.stderr.write(c));
-
-const results: Record<string, unknown> = { home };
 try {
-  const page = await app.firstWindow({ timeout: 60_000 });
-  await page.waitForFunction(
-    () =>
-      location.protocol.startsWith("http") &&
-      document.title === "CoreAgent" &&
-      !document.body.innerText.includes("正在启动 CoreAgent"),
-    undefined,
-    { timeout: 240_000 },
+  const probe = await fetchOpenAiCompatibleModel({
+    baseURL,
+    key: process.env.CORECONA_MODEL_KEY,
+    model: process.env.CORECONA_MODEL_ID,
+    route: process.env.CORECONA_MODEL_ROUTE,
+  });
+  const upserted = upsertOpenAiCompatibleProviderConfig({
+    patchPath: profilePatch,
+    route: probe.route,
+    baseURL: probe.baseURL,
+    apiKeyEnv: probe.apiKeyEnv,
+    model: probe.model,
+  });
+  writeCredentialRef(
+    credentialsPath,
+    probe.apiKeyEnv,
+    process.env.CORECONA_MODEL_KEY ?? "",
   );
-  await page.waitForTimeout(2_500);
-  await page.locator('button[aria-label="设置"], button:has-text("设置")').last().click();
-  await page.waitForTimeout(1_000);
-  await page.getByText("本地模型", { exact: true }).first().click();
-  await page.waitForTimeout(800);
-  await page
-    .locator('input[placeholder="http://192.168.31.223:8000/v1"]')
-    .fill("http://192.168.31.223:8000/v1");
-  const keyInput = page.locator('input[type="password"]').last();
-  await keyInput.fill("1234");
-  await page.getByRole("button", { name: "自动探测并保存" }).click();
-  await page.waitForTimeout(20_000);
-  results.uiText = await page.evaluate(() =>
-    (document.body.innerText.match(/已自动配置[^\n]*|配置失败[^\n]*/g) ?? []).slice(0, 3),
-  );
-  const patch = join(home, "profiles", "coreagent-p0", "cordis.patch.yml");
-  results.patch = await page.evaluate(
-    async ({ path }) => {
-      void path;
-      return null;
-    },
-    { path: patch },
-  );
-  results.patchText = readFileSync(patch, "utf8")
-    .split("\n")
-    .filter((line) => /splash|contextWindow|maxTokens|reasoning/.test(line))
-    .slice(0, 20);
-} finally {
+  const summary = {
+    provider: probe.route,
+    model: probe.model.id,
+    name: probe.model.name ?? null,
+    contextWindow: probe.model.contextWindow ?? null,
+    maxTokens: probe.model.maxTokens ?? null,
+    apiKeyEnv: probe.apiKeyEnv,
+    patchChanged: upserted.changed,
+    patchMode: (statSync(profilePatch).mode & 0o777).toString(8),
+    credentialMode: existsSync(credentialsPath)
+      ? (statSync(credentialsPath).mode & 0o777).toString(8)
+      : null,
+    patchText: readFileSync(profilePatch, "utf8"),
+  };
   mkdirSync(join(appRoot, ".tmp"), { recursive: true });
   writeFileSync(
     join(appRoot, ".tmp", "probe-local-model-config.json"),
-    `${JSON.stringify(results, null, 2)}\n`,
+    `${JSON.stringify(summary, null, 2)}\n`,
   );
-  console.log(JSON.stringify(results, null, 2));
-  await app.close();
+  console.log(JSON.stringify(summary, null, 2));
+} finally {
+  rmSync(tempRoot, { recursive: true, force: true });
 }

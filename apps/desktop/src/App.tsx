@@ -2615,7 +2615,7 @@ export function App() {
   return (
     <div className="app-shell" data-testid="app-ready">
       <aside className="sidebar">
-        <div className="sidebar-drag-zone" />
+        <div className="sidebar-drag-zone" data-window-drag="" />
         <button
           className="brand"
           onClick={() => openPage("home")}
@@ -2723,7 +2723,7 @@ export function App() {
       </aside>
 
       <main className="workspace">
-        <header className="topbar">
+        <header className="topbar" data-window-drag="">
           <div className="breadcrumb">
             <span>{currentMeta.eyebrow}</span>
             <ChevronRight size={12} />

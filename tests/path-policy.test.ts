@@ -56,6 +56,7 @@ describe("path policy", () => {
       AWS_ACCESS_KEY_ID: "access",
       AWS_SECRET_ACCESS_KEY: "secret-access",
       NORMAL_VALUE: "kept",
+      NODE_OPTIONS: "--max-old-space-size=4096",
     });
     expect(env.DSH_HOME).toBe(paths.root);
     expect(env.DSH_PERMISSION_MODE).toBe("workspace-write");
@@ -65,6 +66,10 @@ describe("path policy", () => {
     expect(env.NORMAL_VALUE).toBe("kept");
     expect(env.DSH_TELEMETRY_DISABLED).toBe("1");
     expect(env.CORECONA_WORKSPACE).toBe(paths.workspace);
+    expect(env.NODE_OPTIONS).toBe(
+      "--max-old-space-size=4096 --dns-result-order=ipv4first",
+    );
+    expect(env.npm_config_registry).toBe("https://registry.npmmirror.com");
   });
 
   it("detects a changed protected DSH control file", () => {

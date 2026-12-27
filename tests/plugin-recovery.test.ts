@@ -197,7 +197,7 @@ describe("plugin recovery resolution", () => {
     try {
       const profileDir = makeProfile(home, {
         bundles: ["dsh-armory", "bad-plugin"],
-        dependencies: { "dsh-armory": "2.5.19", "bad-plugin": "1.0.0" },
+        dependencies: { "dsh-armory": "2.5.21", "bad-plugin": "1.0.0" },
         plugins: { "dsh-armory": {}, "bad-plugin": {} },
       });
       expect(configuredProfilePlugins(profileDir, ["dsh-armory"])).toEqual([

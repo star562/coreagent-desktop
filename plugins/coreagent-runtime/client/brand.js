@@ -79,8 +79,8 @@ window.__ModuleLoader__.load({
     const MARKET_SOURCE_STORAGE_KEY = "coreagent:plugin-market:source:v3";
     const MARKET_CUSTOM_SOURCES_KEY = "coreagent:plugin-market:custom-sources";
     const FREE_MODEL_PACKAGE = "@ebony-vinyl/dsh-our-free-model";
-    const FREE_MODEL_VERSION = "2.9.2";
-    const FREE_MODEL_RUNTIME_VERSION = "0.2.3-alpha.2";
+    const FREE_MODEL_VERSION = "3.1.5";
+    const FREE_MODEL_RUNTIME_VERSION = "0.3.0-rc.4";
     const FREE_MODEL_SPEC = `${FREE_MODEL_PACKAGE}@${FREE_MODEL_VERSION}`;
     const FREE_MODEL_REPOSITORY =
       "https://github.com/Ebony-Vinyl/dsh-our-free-model";
@@ -14681,7 +14681,7 @@ window.__ModuleLoader__.load({
               ]),
               jsx("span", { key: "host", className: "ca-free-model-fact" }, [
                 jsx("span", { key: "label", children: "当前 DSH" }),
-                jsx("strong", { key: "value", children: "0.2.3-alpha.2" }),
+                jsx("strong", { key: "value", children: FREE_MODEL_RUNTIME_VERSION }),
               ]),
               jsx("span", { key: "network", className: "ca-free-model-fact" }, [
                 jsx("span", { key: "label", children: "默认网络" }),
@@ -14697,7 +14697,7 @@ window.__ModuleLoader__.load({
                 jsx("li", {
                   key: "compat",
                   children:
-                    "上游声明面向 DSH 0.1.5–0.2.2；CoreAgent 当前使用 0.2.3-alpha.2，安装可能触发兼容错误或需要安全模式恢复。",
+                    "上游 3.1.5 声明支持 DSH 0.3.x；CoreAgent 当前使用 0.3.0-rc.4，安装前请确认模型来源与数据边界。",
                 }),
                 jsx("li", {
                   key: "privacy",
@@ -14814,127 +14814,6 @@ window.__ModuleLoader__.load({
         badge: "多源",
       },
     ];
-
-    function LocalModelAutoConfig() {
-      const [baseURL, setBaseURL] = useState("http://192.168.31.223:8000/v1");
-      const [key, setKey] = useState("");
-      const [route, setRoute] = useState("splash");
-      const [model, setModel] = useState("");
-      const [busy, setBusy] = useState(false);
-      const [message, setMessage] = useState("");
-      const save = async () => {
-        setBusy(true);
-        setMessage("");
-        try {
-          const bridge = window.coreagent;
-          if (typeof bridge?.configureLocalModel !== "function") {
-            throw new Error("桌面桥未就绪，请重启应用");
-          }
-          const result = await bridge.configureLocalModel({
-            baseURL,
-            key,
-            route,
-            ...(model.trim() === "" ? {} : { model: model.trim() }),
-          });
-          setMessage(
-            `已自动配置 ${result.provider}/${result.model}：上下文 ${result.contextWindow}，输出上限 ${result.maxTokens}` +
-              (result.reasoning ? `，推理 ${result.reasoning}` : "") +
-              "。正在重载运行时…",
-          );
-          await requestDesktopHarnessReload({});
-          setMessage((current) => `${current}\n配置已生效。`);
-        } catch (error) {
-          setMessage(`配置失败：${error instanceof Error ? error.message : String(error)}`);
-        } finally {
-          setBusy(false);
-        }
-      };
-      const inputStyle = {
-        width: "100%",
-        padding: "6px 9px",
-        border: "1px solid var(--dsw-alias-border, #e5e7eb)",
-        borderRadius: 6,
-        background: "transparent",
-        color: "var(--dsw-alias-label-primary, #111827)",
-        fontSize: 13,
-      };
-      return jsx("div", { style: { display: "grid", gap: 10, maxWidth: 640 } }, [
-        jsx("div", {
-          key: "hint",
-          style: { fontSize: 12, color: "var(--dsw-alias-label-secondary, #6b7280)" },
-          children:
-            "自动读取本地服务 /v1/models，按真实上下文/推理能力写入模型配置。更换云 API Key：在 设置 > 模型 的密钥框直接输入新 key 并保存即可覆盖；按 Backspace 清除旧 key（已保存的 key 不会回填显示）。",
-        }),
-        jsx("label", { key: "u", style: { display: "grid", gap: 4, fontSize: 12 } }, [
-          jsx("span", { key: "l", children: "本地服务地址" }),
-          jsx("input", {
-            key: "i",
-            style: inputStyle,
-            value: baseURL,
-            onChange: (event) => setBaseURL(event.target.value),
-            placeholder: "http://192.168.31.223:8000/v1",
-          }),
-        ]),
-        jsx("label", { key: "k", style: { display: "grid", gap: 4, fontSize: 12 } }, [
-          jsx("span", { key: "l", children: "API Key（本地可为 1234）" }),
-          jsx("input", {
-            key: "i",
-            style: inputStyle,
-            value: key,
-            type: "password",
-            onChange: (event) => setKey(event.target.value),
-          }),
-        ]),
-        jsx("div", { key: "row", style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 } }, [
-          jsx("label", { key: "r", style: { display: "grid", gap: 4, fontSize: 12 } }, [
-            jsx("span", { key: "l", children: "供应商名称" }),
-            jsx("input", {
-              key: "i",
-              style: inputStyle,
-              value: route,
-              onChange: (event) => setRoute(event.target.value),
-            }),
-          ]),
-          jsx("label", { key: "m", style: { display: "grid", gap: 4, fontSize: 12 } }, [
-            jsx("span", { key: "l", children: "模型 ID（留空取第一个）" }),
-            jsx("input", {
-              key: "i",
-              style: inputStyle,
-              value: model,
-              onChange: (event) => setModel(event.target.value),
-            }),
-          ]),
-        ]),
-        jsx("button", {
-          key: "save",
-          type: "button",
-          disabled: busy,
-          onClick: () => void save(),
-          style: {
-            justifySelf: "start",
-            padding: "7px 14px",
-            border: 0,
-            borderRadius: 6,
-            background: "var(--dsw-alias-button-primary, #2563eb)",
-            color: "#fff",
-            cursor: busy ? "default" : "pointer",
-          },
-          children: busy ? "正在探测…" : "自动探测并保存",
-        }),
-        message === ""
-          ? null
-          : jsx("pre", {
-              key: "msg",
-              style: {
-                margin: 0,
-                whiteSpace: "pre-wrap",
-                fontSize: 12,
-                color: "var(--dsw-alias-label-secondary, #6b7280)",
-              },
-              children: message,
-            }),
-      ]);
-    }
 
     function FreeSearchSettings({ openPanel = () => {} }) {
       const [engine, setEngine] = useState("auto");
@@ -15456,7 +15335,7 @@ window.__ModuleLoader__.load({
       let savedKey = null;
       const loadCatalog = async () => {
         if (catalog && Date.now() - catalogAt < 60_000) return catalog;
-        const answer = await ctx.remote.session.modelCatalog();
+        const answer = await ctx.remote.models.catalog();
         if (answer?.ok) {
           catalog = answer.value.groups ?? [];
           catalogAt = Date.now();
@@ -15687,19 +15566,22 @@ window.__ModuleLoader__.load({
           display: none !important;
         }
 
-        /* The native traffic lights occupy the upper-left titlebar. Keep the
-           sidebar identity below that control zone without shifting the whole
-           sidebar or affecting the collapsed rail. */
+        /* The native traffic lights occupy the upper-left titlebar. The
+           harness drag row must start at the window edge so the whole top
+           strip can move the window; pad its contents back down so the brand
+           and toggle keep their original position. Scope to the expanded row
+           through the brand name so the collapsed rail stays untouched. */
         html[data-coreagent-platform="darwin"]:not([data-fullscreen])
-          [data-window-drag="true"]:has([data-coreagent-brand="sidebar-mark"]) {
-          margin-top: 26px;
-          padding-top: 8px;
-          height: auto;
-          min-height: 60px;
+          [data-window-drag="true"]:has([data-coreagent-brand="sidebar-name"]) {
+          margin-top: -6px;
+          padding-top: 40px;
+          padding-bottom: 8px;
+          height: 92px;
+          box-sizing: border-box;
         }
 
         html[data-coreagent-platform="darwin"]:not([data-fullscreen])
-          [data-window-drag="true"]:has([data-coreagent-brand="sidebar-mark"])
+          [data-window-drag="true"]:has([data-coreagent-brand="sidebar-name"])
           [data-coreagent-brand="sidebar-mark"] {
           margin-top: 2px;
         }
@@ -16497,6 +16379,39 @@ window.__ModuleLoader__.load({
       "remote.settings",
     ];
 
+    // Official DSH connectors are published in lockstep with the harness, but
+    // the registry also carries a `0.0.0-stage` placeholder with no dsh.bundle.
+    // The upstream connector catalogue can resolve to that placeholder, which
+    // inspect and installBundle refuse ("declares no dsh.bundle"). Rewrite only
+    // that staging spec to the verified baseline (which ships a real bundle) so
+    // the official connector installs normally; every other spec passes through.
+    function patchOfficialConnectorInstall(ctx) {
+      const manager = ctx.remote?.pluginManager;
+      if (!manager || typeof manager.installBundle !== "function") return;
+      if (manager.__coreagentConnectorSpecPatched) return;
+      const normalizeSpec = (spec) => {
+        if (typeof spec !== "string") return spec;
+        const match = /^(@deepseek-ai\/dsh-[a-z0-9-]+)@(.+)$/u.exec(spec.trim());
+        if (match && match[2].replace(/^[\^~]/u, "") === "0.0.0-stage") {
+          return `${match[1]}@${FREE_MODEL_RUNTIME_VERSION}`;
+        }
+        return spec;
+      };
+      try {
+        for (const method of ["inspect", "installBundle"]) {
+          if (typeof manager[method] !== "function") continue;
+          const original = manager[method].bind(manager);
+          manager[method] = (...args) => {
+            if (args.length > 0) args[0] = normalizeSpec(args[0]);
+            return original(...args);
+          };
+        }
+        manager.__coreagentConnectorSpecPatched = true;
+      } catch (error) {
+        console.error("[coreagent] connector install spec patch failed:", error);
+      }
+    }
+
     async function apply(ctx) {
       coreagentWorkspaces = ctx.get("workspaces");
       coreagentDefaultModel = ctx.get("agentDefaultModel");
@@ -16539,6 +16454,7 @@ window.__ModuleLoader__.load({
       } catch (error) {
         console.error("[coreagent] expert persona Remote mount failed:", error);
       }
+      patchOfficialConnectorInstall(ctx);
       const openPanel = (id) => ctx.layout.selectPanel(id);
       const desktopBridge =
         typeof window === "undefined" ? undefined : window.coreagent;
@@ -17260,7 +17176,7 @@ window.__ModuleLoader__.load({
       };
 
       const checkModelAvailability = async () => {
-        const catalogAnswer = await ctx.remote.session.modelCatalog();
+        const catalogAnswer = await ctx.remote.models.catalog();
         if (!catalogAnswer.ok) return { state: "unknown" };
         const count = catalogAnswer.value.groups.reduce(
           (total, group) => total + group.models.length,
@@ -17394,15 +17310,6 @@ window.__ModuleLoader__.load({
               inject: () => ({ openPanel }),
             },
             FreeSearchSettings,
-          );
-          yield ctx.slots.register(
-            {
-              name: "settings.section",
-              id: "local-model",
-              order: 23,
-              label: () => "本地模型",
-            },
-            LocalModelAutoConfig,
           );
           yield ctx.slots.register(
             {

@@ -1,12 +1,4 @@
-import {
-  chmodSync,
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  writeFileSync,
-} from "node:fs";
-import { createRequire } from "node:module";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type {
   ActionResult,
@@ -61,7 +53,12 @@ import {
   PROFILE_PEER_OVERRIDES,
   RESIDENT_BUNDLES,
   RuntimeSupervisor,
+  createExtensionBundleIntegrityVerifier,
+  fetchOpenAiCompatibleModel,
   prepareCoreAgentProfile,
+  upsertOpenAiCompatibleProviderConfig,
+  writeCredentialRef,
+  type ExtensionBundleIntegrityVerifier,
 } from "@coreagent/runtime-supervisor";
 import {
   buildWorkspaceIndex,
@@ -79,7 +76,6 @@ import {
   profileBundleIsInstalled,
   recordResidentCompatibility,
   repairProfileBundleCompatibility,
-  repairCoreAgentProfileCompatibility,
   repairAllPinnedBundlePeerLinks,
   seedBundledPnpmStore,
   syncProfilePeerDependencies,
@@ -93,6 +89,7 @@ import {
   removeProfileBundle,
 } from "./plugin-recovery.js";
 import { PluginCatalogServer } from "./plugin-catalog-server.js";
+import { startupTrace, traceAsync, traceSync } from "./startup-trace.js";
 
 interface ProtectedBaseline {
   before: Map<string, ProtectedFileFingerprint[]>;
@@ -121,6 +118,7 @@ export class DesktopController {
   private readonly remoteImages: RemoteImageCache;
   private readonly pluginCatalogServer: PluginCatalogServer;
   private readonly appVersion: string;
+  private readonly extensionIntegrityVerifier: ExtensionBundleIntegrityVerifier;
   private readonly agentEventListeners = new Set<(event: AgentTaskEvent) => void>();
   private readonly announcedAgentTasks = new Set<string>();
   private readonly activity: ActivityItem[] = [];
@@ -160,11 +158,13 @@ export class DesktopController {
     this.remoteImages = new RemoteImageCache(this.paths.root);
     this.pluginCatalogServer = new PluginCatalogServer();
     this.removedEnvironmentKeys = listInheritedDshEnvironmentKeys();
+    this.extensionIntegrityVerifier = createExtensionBundleIntegrityVerifier();
     this.runtime = new RuntimeSupervisor({
       appRoot: this.appRoot,
       paths: this.paths,
       workspace: this.paths.workspace,
       allowUnverifiedDsh: options.allowUnverifiedDsh,
+      extensionIntegrityVerifier: this.extensionIntegrityVerifier,
     });
     this.agents = new AgentSessionManager({
       appRoot: this.appRoot,
@@ -204,16 +204,108 @@ export class DesktopController {
     this.connectors = new ConnectorGateway(registry);
 
     this.baseline = {
-      before: fingerprintHomes(this.dshHomes),
+      before: new Map(),
       after: null,
       changed: [],
     };
     this.addActivity("neutral", "隔离边界已建立", this.paths.root);
   }
 
+  private async deferOptionalBundles(): Promise<void> {
+    try {
+      const storeSeed = await traceAsync("seedBundledPnpmStore", () =>
+        seedBundledPnpmStore(this.appRoot, this.paths.root),
+      );
+      if (storeSeed.seeded) {
+        this.addActivity(
+          "success",
+          "离线依赖缓存已就绪",
+          `预置 ${storeSeed.files} 个依赖文件，首次安装无需联网下载`,
+        );
+      }
+    } catch (error) {
+      this.addActivity(
+        "warning",
+        "离线依赖缓存预置未完成",
+        `${errorMessage(error)}；插件安装将回退到在线下载。`,
+      );
+    }
+    if (
+      !profileBundleIsInstalled(
+        this.paths.root,
+        DEFAULT_FREE_MODEL_BUNDLE.name,
+        DEFAULT_FREE_MODEL_BUNDLE.version,
+        CORE_AGENT_PROFILE_NAME,
+      )
+    ) {
+      try {
+        await traceAsync("installProfileBundle:free-model", () => installProfileBundle({
+          appRoot: this.appRoot,
+          coreAgentHome: this.paths.root,
+          profileName: CORE_AGENT_PROFILE_NAME,
+          request: {
+            name: DEFAULT_FREE_MODEL_BUNDLE.name,
+            version: DEFAULT_FREE_MODEL_BUNDLE.version,
+            compatibilityOverride:
+              DEFAULT_FREE_MODEL_BUNDLE.runtimeVersion,
+            timeoutMs: DEFAULT_FREE_MODEL_BUNDLE.timeoutMs,
+          },
+        }));
+        this.addActivity(
+          "success",
+          "Our Free Model 已默认安装",
+          `${DEFAULT_FREE_MODEL_BUNDLE.name}@${DEFAULT_FREE_MODEL_BUNDLE.version}`,
+        );
+      } catch (error) {
+        this.addActivity(
+          "warning",
+          "Our Free Model 默认安装未完成",
+          `${errorMessage(error)}；可在设置中稍后重试。`,
+        );
+      }
+    }
+    if (
+      !profileBundleIsInstalled(
+        this.paths.root,
+        DEFAULT_FREE_SEARCH_BUNDLE.name,
+        DEFAULT_FREE_SEARCH_BUNDLE.version,
+        CORE_AGENT_PROFILE_NAME,
+      )
+    ) {
+      try {
+        await traceAsync("installProfileBundle:free-search", () => installProfileBundle({
+          appRoot: this.appRoot,
+          coreAgentHome: this.paths.root,
+          profileName: CORE_AGENT_PROFILE_NAME,
+          request: {
+            name: DEFAULT_FREE_SEARCH_BUNDLE.name,
+            version: DEFAULT_FREE_SEARCH_BUNDLE.version,
+            compatibilityOverride:
+              DEFAULT_FREE_SEARCH_BUNDLE.runtimeVersion,
+            timeoutMs: DEFAULT_FREE_SEARCH_BUNDLE.timeoutMs,
+          },
+        }));
+        this.addActivity(
+          "success",
+          "免费搜索已默认安装",
+          `${DEFAULT_FREE_SEARCH_BUNDLE.name}@${DEFAULT_FREE_SEARCH_BUNDLE.version}`,
+        );
+      } catch (error) {
+        this.addActivity(
+          "warning",
+          "免费搜索默认安装未完成",
+          `${errorMessage(error)}；可在设置中稍后重试。`,
+        );
+      }
+    }
+  }
+
   async startRuntime(safeMode = false): Promise<ActionResult> {
+    startupTrace("startRuntime:begin", { safeMode });
     this.baseline = {
-      before: fingerprintHomes(this.dshHomes),
+      before: traceSync("fingerprintHomes:before", () =>
+        fingerprintHomes(this.dshHomes),
+      ),
       after: null,
       changed: [],
     };
@@ -226,55 +318,17 @@ export class DesktopController {
     for (const [index, attemptSafeMode] of attempts.entries()) {
       try {
         if (!attemptSafeMode) {
-          prepareCoreAgentProfile({
-            appRoot: this.appRoot,
-            paths: this.paths,
-            workspace: this.paths.workspace,
-          });
-          try {
-            const storeSeed = await seedBundledPnpmStore(
-              this.appRoot,
-              this.paths.root,
-            );
-            if (storeSeed.seeded) {
-              this.addActivity(
-                "success",
-                "离线依赖缓存已就绪",
-                `预置 ${storeSeed.files} 个依赖文件，首次安装无需联网下载`,
-              );
-            }
-          } catch (error) {
-            this.addActivity(
-              "warning",
-              "离线依赖缓存预置未完成",
-              `${errorMessage(error)}；插件安装将回退到在线下载。`,
-            );
-          }
-          const startupRepair = repairCoreAgentProfileCompatibility(
-            this.paths.root,
+          traceSync("prepareCoreAgentProfile:controller-first", () =>
+            prepareCoreAgentProfile(
+              {
+                appRoot: this.appRoot,
+                paths: this.paths,
+                workspace: this.paths.workspace,
+              },
+              false,
+              this.extensionIntegrityVerifier,
+            ),
           );
-          if (startupRepair.patched.length > 0) {
-            this.addActivity(
-              "success",
-              "插件兼容性检查已完成",
-              startupRepair.patched.join("、"),
-            );
-          }
-          for (const failure of startupRepair.failed) {
-            this.addActivity(
-              "warning",
-              "插件兼容性检查未完成",
-              `${failure.id}：${failure.message}`,
-            );
-          }
-          const startupLedger = recordResidentCompatibility(this.paths.root);
-          for (const message of startupLedger.drift) {
-            this.addActivity(
-              "warning",
-              "内部兼容基线发生变化",
-              message,
-            );
-          }
           if (
             !profileBundleIsInstalled(
               this.paths.root,
@@ -284,7 +338,7 @@ export class DesktopController {
             )
           ) {
             try {
-              await installProfileBundle({
+              await traceAsync("installProfileBundle:official-market", () => installProfileBundle({
                 appRoot: this.appRoot,
                 coreAgentHome: this.paths.root,
                 profileName: CORE_AGENT_PROFILE_NAME,
@@ -293,7 +347,7 @@ export class DesktopController {
                   version: DEFAULT_FREE_MODEL_BUNDLE.runtimeVersion,
                   timeoutMs: DEFAULT_FREE_MODEL_BUNDLE.timeoutMs,
                 },
-              });
+              }));
               this.addActivity(
                 "success",
                 "官方插件索引服务已启用",
@@ -305,7 +359,7 @@ export class DesktopController {
                 appRoot: this.appRoot,
                 paths: this.paths,
                 workspace: this.paths.workspace,
-              });
+              }, false, this.extensionIntegrityVerifier);
             } catch (error) {
               // A failed optional bundle must not block startup; the market
               // page reports the actionable error and retries installation.
@@ -316,80 +370,14 @@ export class DesktopController {
               );
             }
           }
-          if (
-            !profileBundleIsInstalled(
-              this.paths.root,
-              DEFAULT_FREE_MODEL_BUNDLE.name,
-              DEFAULT_FREE_MODEL_BUNDLE.version,
-              CORE_AGENT_PROFILE_NAME,
-            )
-          ) {
-            try {
-              await installProfileBundle({
-                appRoot: this.appRoot,
-                coreAgentHome: this.paths.root,
-                profileName: CORE_AGENT_PROFILE_NAME,
-                request: {
-                  name: DEFAULT_FREE_MODEL_BUNDLE.name,
-                  version: DEFAULT_FREE_MODEL_BUNDLE.version,
-                  compatibilityOverride:
-                    DEFAULT_FREE_MODEL_BUNDLE.runtimeVersion,
-                  timeoutMs: DEFAULT_FREE_MODEL_BUNDLE.timeoutMs,
-                },
-              });
-              this.addActivity(
-                "success",
-                "Our Free Model 已默认安装",
-                `${DEFAULT_FREE_MODEL_BUNDLE.name}@${DEFAULT_FREE_MODEL_BUNDLE.version}`,
-              );
-            } catch (error) {
-              this.addActivity(
-                "warning",
-                "Our Free Model 默认安装未完成",
-                `${errorMessage(error)}；可在设置中稍后重试。`,
-              );
-            }
-          }
-          if (
-            !profileBundleIsInstalled(
-              this.paths.root,
-              DEFAULT_FREE_SEARCH_BUNDLE.name,
-              DEFAULT_FREE_SEARCH_BUNDLE.version,
-              CORE_AGENT_PROFILE_NAME,
-            )
-          ) {
-            try {
-              await installProfileBundle({
-                appRoot: this.appRoot,
-                coreAgentHome: this.paths.root,
-                profileName: CORE_AGENT_PROFILE_NAME,
-                request: {
-                  name: DEFAULT_FREE_SEARCH_BUNDLE.name,
-                  version: DEFAULT_FREE_SEARCH_BUNDLE.version,
-                  compatibilityOverride:
-                    DEFAULT_FREE_SEARCH_BUNDLE.runtimeVersion,
-                  timeoutMs: DEFAULT_FREE_SEARCH_BUNDLE.timeoutMs,
-                },
-              });
-              this.addActivity(
-                "success",
-                "免费搜索已默认安装",
-                `${DEFAULT_FREE_SEARCH_BUNDLE.name}@${DEFAULT_FREE_SEARCH_BUNDLE.version}`,
-              );
-            } catch (error) {
-              this.addActivity(
-                "warning",
-                "免费搜索默认安装未完成",
-                `${errorMessage(error)}；可在设置中稍后重试。`,
-              );
-            }
-          }
           try {
-            const peerSync = await syncProfilePeerDependencies({
-              appRoot: this.appRoot,
-              coreAgentHome: this.paths.root,
-              profileName: CORE_AGENT_PROFILE_NAME,
-            });
+            const peerSync = await traceAsync("syncProfilePeerDependencies", () =>
+              syncProfilePeerDependencies({
+                appRoot: this.appRoot,
+                coreAgentHome: this.paths.root,
+                profileName: CORE_AGENT_PROFILE_NAME,
+              }),
+            );
             if (peerSync.synced) {
               this.addActivity("success", "社区插件依赖已对齐", peerSync.message);
             }
@@ -416,7 +404,7 @@ export class DesktopController {
             const label =
               bundle.name === "dsh-armory" ? "专家与技能面板" : "连接服务";
             try {
-              await installProfileBundle({
+              await traceAsync(`installProfileBundle:resident:${bundle.name}`, () => installProfileBundle({
                 appRoot: this.appRoot,
                 coreAgentHome: this.paths.root,
                 profileName: CORE_AGENT_PROFILE_NAME,
@@ -426,7 +414,7 @@ export class DesktopController {
                   compatibilityOverride: bundle.runtimeVersion,
                   timeoutMs: bundle.timeoutMs,
                 },
-              });
+              }));
               this.addActivity(
                 "success",
                 `${label}已准备`,
@@ -440,9 +428,8 @@ export class DesktopController {
               );
             }
           }
-          const peerLinks = repairAllPinnedBundlePeerLinks(
-            this.appRoot,
-            this.paths.root,
+          const peerLinks = traceSync("repairAllPinnedBundlePeerLinks", () =>
+            repairAllPinnedBundlePeerLinks(this.appRoot, this.paths.root),
           );
           if (peerLinks.repaired.length > 0) {
             this.addActivity(
@@ -465,7 +452,9 @@ export class DesktopController {
               missing,
             );
           }
-          const repaired = repairProfileBundleCompatibility(this.paths.root);
+          const repaired = traceSync("repairProfileBundleCompatibility", () =>
+            repairProfileBundleCompatibility(this.paths.root),
+          );
           if (repaired.patched.length > 0) {
             this.addActivity(
               "success",
@@ -480,7 +469,9 @@ export class DesktopController {
               `${failure.id}：${failure.message}`,
             );
           }
-          const residentLedger = recordResidentCompatibility(this.paths.root);
+          const residentLedger = traceSync("recordResidentCompatibility", () =>
+            recordResidentCompatibility(this.paths.root),
+          );
           for (const message of residentLedger.drift) {
             this.addActivity(
               "warning",
@@ -489,9 +480,13 @@ export class DesktopController {
             );
           }
         }
-        const status = await this.runtime.start({ safeMode: attemptSafeMode });
+        const status = await traceAsync("runtime.start", () =>
+          this.runtime.start({ safeMode: attemptSafeMode }),
+        );
         this.lastPluginRecovery = null;
-        this.baseline.after = fingerprintHomes(this.dshHomes);
+        this.baseline.after = traceSync("fingerprintHomes:after", () =>
+          fingerprintHomes(this.dshHomes),
+        );
         this.baseline.changed = changedProtectedFiles(
           this.baseline.before,
           this.baseline.after,
@@ -508,6 +503,13 @@ export class DesktopController {
             "当前版本未完成官方扩展契约复核，禁止用于发布",
           );
         }
+        void this.deferOptionalBundles().catch((error) => {
+          this.addActivity(
+            "warning",
+            "后台默认组件安装未完成",
+            errorMessage(error),
+          );
+        });
         return this.result(
           true,
           status.safeMode ? "私有 Runtime 已进入安全模式" : "私有 Runtime 已启动",
@@ -536,7 +538,7 @@ export class DesktopController {
     return [
       ...RESIDENT_BUNDLES.map((bundle) => bundle.name),
       "@coreagent/runtime-bundle",
-      "@agents-anywhere/dsh-bridge-next",
+      "@agents-anywhere/dsh-agent-bridge",
     ];
   }
 
@@ -717,11 +719,9 @@ export class DesktopController {
   }
 
   /**
-   * Probe an OpenAI-compatible local endpoint and write a complete, correct
-   * provider model entry (context window / output budget / reasoning) into the
-   * active profile patch, plus its credential reference. This prevents the
-   * class of misconfiguration where contextWindow/maxTokens disagree with the
-   * server and every switch or turn truncates.
+   * Probe an OpenAI-compatible endpoint and merge the reported metadata into
+   * the active profile patch. Only metadata the server actually advertises is
+   * written; the credential goes to the profile's private credential store.
    */
   async configureLocalModel(
     request: ConfigureLocalModelRequest,
@@ -738,176 +738,39 @@ export class DesktopController {
     ) {
       throw new Error("本地模型地址只支持 http/https");
     }
-    const answer = await fetch(
-      `${baseURL.toString().replace(/\/+$/, "")}/models`,
-      {
-        headers: {
-          authorization: `Bearer ${String(request.key ?? "").trim()}`,
-        },
-        signal: AbortSignal.timeout(15_000),
-      },
-    );
-    if (!answer.ok) {
-      throw new Error(`探测失败：GET /models 返回 HTTP ${answer.status}`);
-    }
-    const payload = (await answer.json()) as {
-      data?: Array<Record<string, unknown>>;
-    };
-    const rows = Array.isArray(payload.data) ? payload.data : [];
-    if (rows.length === 0) throw new Error("探测失败：/models 没有返回可用模型");
-    const wanted = String(request.model ?? "").trim();
-    const meta =
-      (wanted === ""
-        ? undefined
-        : rows.find((row) => String(row.id ?? "") === wanted)) ?? rows[0];
-    const modelId = String(meta?.id ?? "").trim();
-    if (modelId === "") throw new Error("探测失败：模型缺少 id");
-    const contextWindow = Math.max(
-      1024,
-      Math.floor(
-        Number(meta?.context_length ?? meta?.max_model_len ?? 131_072),
-      ) || 131_072,
-    );
-    const maxTokens = Math.max(
-      512,
-      Math.min(
-        32_768,
-        Math.floor(Number(meta?.max_output_tokens ?? 32_768)) ||
-          32_768,
-      ),
-    );
-    const reasoningInfo = meta?.reasoning as
-      | { thinks?: boolean; default?: string; efforts?: string[] }
-      | undefined;
-    const reasoning =
-      reasoningInfo?.thinks === true
-        ? String(reasoningInfo.default ?? "high")
-        : undefined;
-    const efforts: Record<string, string> = {};
-    if (reasoningInfo?.thinks === true) {
-      for (const effort of reasoningInfo.efforts ?? []) {
-        efforts[String(effort)] = String(effort);
-      }
-      if (Object.keys(efforts).length === 0) {
-        for (const effort of ["low", "medium", "high"]) efforts[effort] = effort;
-      }
-    }
-    const host = baseURL.hostname.replace(/[^a-zA-Z0-9]+/g, "-");
-    const route = String(request.route ?? host ?? "local")
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9-]+/g, "-")
-      .replace(/^-+|-+$/g, "");
-    if (!/^[a-z][a-z0-9-]*$/.test(route)) {
-      throw new Error("供应商名称需以字母开头，仅含小写字母、数字、连字符");
-    }
-    const apiKeyEnv = `${route.toUpperCase().replace(/[^A-Z0-9]+/g, "_")}_API_KEY`;
-    const input = Array.isArray(meta?.input_modalities)
-      ? (meta.input_modalities as string[])
-          .filter((m) => m === "text" || m === "image")
-      : ["text"];
+    const probe = await fetchOpenAiCompatibleModel({
+      baseURL: baseURL.toString(),
+      key: request.key,
+      route: request.route,
+      model: request.model,
+    });
     const profilePatch = join(
       this.paths.profiles,
-      "coreagent-p0",
+      CORE_AGENT_PROFILE_NAME,
       "cordis.patch.yml",
     );
     if (!existsSync(profilePatch)) throw new Error("Profile patch 不存在");
-    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-    copyFileSync(profilePatch, `${profilePatch}.bak-${stamp}`);
-    const requireYaml = createRequire(
-      join(this.appRoot, "packages", "runtime-supervisor", "package.json"),
-    );
-    const YAML = requireYaml("yaml") as typeof import("yaml");
-    const doc = YAML.parseDocument(readFileSync(profilePatch, "utf8"));
-    const rowsNode = doc.contents as import("yaml").YAMLSeq | null;
-    if (rowsNode === null || !Array.isArray((rowsNode as { items?: unknown[] }).items)) {
-      throw new Error("Profile patch 结构无效");
-    }
-    const findRow = (id: string) =>
-      (rowsNode.items as Array<import("yaml").YAMLMap>).find(
-        (row) => row?.get?.("id") === id,
-      );
-    let llm = findRow("llm-pi-ai");
-    if (llm === undefined) {
-      const created = doc.createNode({
-        id: "llm-pi-ai",
-        name: "@deepseek-ai/dsh-llm-pi-ai",
-        config: { providers: {} },
-      }) as import("yaml").YAMLMap;
-      rowsNode.items.push(created);
-      llm = created;
-    }
-    const provider = {
-      baseURL: baseURL.toString().replace(/\/+$/, ""),
-      apiKeyEnv,
-      api: "openai-completions",
-      models: [
-        {
-          id: modelId,
-          name: modelId,
-          contextWindow,
-          maxTokens,
-          input: input.length > 0 ? input : ["text"],
-          ...(reasoning === undefined ? {} : { reasoning }),
-          ...(Object.keys(efforts).length === 0
-            ? {}
-            : { reasoningEfforts: efforts }),
-        },
-      ],
-    };
-    const plain = (node: unknown) =>
-      node !== null &&
-      typeof node === "object" &&
-      "toJS" in node &&
-      typeof (node as { toJS?: unknown }).toJS === "function"
-        ? (node as { toJS: (document: unknown) => unknown }).toJS(doc)
-        : node;
-    const currentConfig = (plain(llm.get("config")) ?? {}) as {
-      providers?: Record<string, unknown>;
-    } & Record<string, unknown>;
-    const currentProviders = (plain(currentConfig.providers) ?? {}) as Record<
-      string,
-      unknown
-    >;
-    llm.set("config", {
-      ...currentConfig,
-      providers: {
-        ...currentProviders,
-        [route]: provider,
-      },
+    upsertOpenAiCompatibleProviderConfig({
+      patchPath: profilePatch,
+      route: probe.route,
+      baseURL: probe.baseURL,
+      apiKeyEnv: probe.apiKeyEnv,
+      model: probe.model,
     });
-    writeFileSync(profilePatch, doc.toString(), { mode: 0o600 });
-    chmodSync(profilePatch, 0o600);
-
-    const credentials = join(this.paths.root, ".credentials.yaml");
-    if (existsSync(credentials)) {
-      copyFileSync(credentials, `${credentials}.bak-${stamp}`);
-      const lines = readFileSync(credentials, "utf8").split("\n");
-      const value = JSON.stringify(String(request.key ?? "").trim());
-      let replaced = false;
-      for (let i = 0; i < lines.length; i += 1) {
-        if (lines[i]?.trim().startsWith(`${apiKeyEnv}:`)) {
-          lines[i] = `  ${apiKeyEnv}: ${value}`;
-          replaced = true;
-        }
-      }
-      if (!replaced) {
-        const refs = lines.findIndex((line) => line.trim() === "refs:");
-        if (refs < 0) throw new Error("凭据文件缺少 refs 段");
-        lines.splice(refs + 1, 0, `  ${apiKeyEnv}: ${value}`);
-      }
-      writeFileSync(credentials, lines.join("\n"), { mode: 0o600 });
-      chmodSync(credentials, 0o600);
-    }
+    writeCredentialRef(
+      join(this.paths.root, ".credentials.yaml"),
+      probe.apiKeyEnv,
+      request.key,
+    );
     return {
-      provider: route,
-      model: modelId,
-      contextWindow,
-      maxTokens,
-      ...(reasoning === undefined ? {} : { reasoning }),
-      ...(Object.keys(efforts).length === 0
+      provider: probe.route,
+      model: probe.model.id,
+      ...(probe.model.contextWindow === undefined
         ? {}
-        : { reasoningEfforts: efforts }),
+        : { contextWindow: probe.model.contextWindow }),
+      ...(probe.model.maxTokens === undefined
+        ? {}
+        : { maxTokens: probe.model.maxTokens }),
     };
   }
 
@@ -935,7 +798,7 @@ export class DesktopController {
           appRoot: this.appRoot,
           paths: this.paths,
           workspace: this.paths.workspace,
-        });
+        }, false, this.extensionIntegrityVerifier);
       }
       const restarted = await this.restartRuntime();
       if (!restarted.ok) return restarted;

@@ -21,8 +21,13 @@ import { assertNoSecrets } from "./assert_no_secrets.mjs";
 import { prunePackagedTree } from "./prune_packaged_tree.mjs";
 import { repairPackagedSymlinks } from "./repair_packaged_symlinks.mjs";
 import { stageWindowsNodeModules } from "./stage_win_node_modules.mjs";
+import { CORE_AGENT_DSH_BASELINE } from "../packages/runtime-supervisor/dist/index.js";
 
 const appRoot = resolve(import.meta.dirname, "..");
+// Warm-store and target-optional fetches default to the domestic mirror for
+// reliable downloads on CN networks; override with COREAGENT_NPM_REGISTRY.
+const npmRegistry =
+  process.env.COREAGENT_NPM_REGISTRY?.trim() || "https://registry.npmmirror.com";
 const outputDir = join(appRoot, "dist-packages");
 const checksumFile = join(outputDir, "SHA256SUMS");
 const target = process.argv[2] ?? "mac";
@@ -32,10 +37,10 @@ if (target !== "mac" && target !== "win") {
 // Staging decisions follow the TARGET platform, not the host: the Windows
 // installer is cross-built from macOS with win32 shims and a staged node.exe.
 const targetPlatform = target === "win" ? "win32" : process.platform;
-const finalArchive = join(
-  outputDir,
-  target === "win" ? "CoreAgent-win-x64-setup.exe" : "CoreAgent-mac-arm64.zip",
-);
+const macPayloadDir = join(outputDir, ".CoreAgent-mac-payload");
+const macPayloadApp = join(macPayloadDir, "CoreAgent.app");
+const finalArchive =
+  target === "win" ? join(outputDir, "CoreAgent-win-x64-setup.exe") : macPayloadApp;
 // DSH requires Node 24 (engines ^24.22.3). Electron 44 ships Node 24, which lets
 // the Host run as Electron-as-node and read app.asar (the DSH NEXT approach).
 const electronVersion = "44.11.5";
@@ -49,6 +54,14 @@ const appDir = join(stagingRoot, "app");
 const productionDir = join(stagingRoot, "production");
 const builderOutput = join(stagingRoot, "builder-output");
 const desktopRoot = join(appRoot, "apps", "desktop");
+
+function nodeOptionsWithIpv4First(current) {
+  const value = current?.trim() ?? "";
+  if (/(^|\s)--dns-result-order=/.test(value)) return value;
+  return value === ""
+    ? "--dns-result-order=ipv4first"
+    : `${value} --dns-result-order=ipv4first`;
+}
 
 // electron-builder runs with identity:null, so the bundle only carries the
 // linker's ad-hoc signature (no resource seal). Gatekeeper treats quarantined
@@ -120,7 +133,7 @@ async function packAppAsar(resourcesApp) {
 function materializePluginDependencyClosure(resourcesApp) {
   const pluginsRoot = join(resourcesApp, "plugins");
   const hoisted = join(resourcesApp, "node_modules");
-  const bridgeModules = join(pluginsRoot, "dsh-bridge-next", "node_modules");
+  const bridgeModules = join(pluginsRoot, "dsh-agent-bridge", "node_modules");
   const destination = join(pluginsRoot, "node_modules");
 
   const packageDir = (root, name) => join(root, ...name.split("/"));
@@ -145,12 +158,18 @@ function materializePluginDependencyClosure(resourcesApp) {
     rmSync(link, { force: true });
   }
   const runtimeManifest = readManifest(pluginsRoot, "coreagent-runtime");
-  for (const dep of Object.keys({
-    ...runtimeManifest?.dependencies,
-    ...runtimeManifest?.peerDependencies,
-  })) {
-    roots.add(dep);
-  }
+  // The CoreAgent bundle resolves its own dependencies from plugins/node_modules,
+  // not from the bridge's private tree. The bridge vendors some of the same
+  // packages at different major versions (e.g. zod v4 vs the bundle's zod v3),
+  // so the bundle's direct deps must always be materialized from the hoisted
+  // app tree even when the bridge also ships them.
+  const runtimeDirectDeps = new Set(
+    Object.keys({
+      ...runtimeManifest?.dependencies,
+      ...runtimeManifest?.peerDependencies,
+    }),
+  );
+  for (const dep of runtimeDirectDeps) roots.add(dep);
   // Vendored bridge packages stay in place; only their transitive deps join
   // the shared closure.
   const vendored = new Set();
@@ -180,11 +199,12 @@ function materializePluginDependencyClosure(resourcesApp) {
     const name = queue.shift();
     if (visited.has(name)) continue;
     visited.add(name);
-    const inBridge = existsSync(packageDir(bridgeModules, name));
+    const forceHoisted = runtimeDirectDeps.has(name);
+    const inBridge = !forceHoisted && existsSync(packageDir(bridgeModules, name));
     const source = inBridge ? bridgeModules : hoisted;
     const manifest = readManifest(source, name);
     if (manifest === null) continue; // platform-optional or absent
-    if (!inBridge && !vendored.has(name)) {
+    if (forceHoisted || (!inBridge && !vendored.has(name))) {
       const target = packageDir(destination, name);
       if (!existsSync(target)) {
         cpSync(packageDir(source, name), target, {
@@ -253,6 +273,28 @@ function collectTargetOptionalsFromInstalled(treeRoot, token) {
   return wanted;
 }
 
+// The agent bridge depends on @anthropic-ai/claude-agent-sdk, whose platform
+// packages bundle the full Claude Code CLI native binary (~400MB each). The
+// bridge only spawns that binary when orchestrating Claude Code through the
+// connector; DSH session sharing and mobile connectivity never execute it.
+// Drop the native CLI packages to keep the installer lean. The JS SDK wrapper
+// stays, so the bridge still loads; only Claude Code orchestration is unavailable.
+function pruneClaudeCliBinaries(bridgeNodeModules) {
+  const scope = join(bridgeNodeModules, "@anthropic-ai");
+  if (!existsSync(scope)) return;
+  let removed = 0;
+  for (const entry of readdirSync(scope, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    if (/^claude-agent-sdk-(darwin|win32|linux)/u.test(entry.name)) {
+      rmSync(join(scope, entry.name), { recursive: true, force: true });
+      removed += 1;
+    }
+  }
+  if (removed > 0) {
+    console.log(`[package] pruned ${removed} Claude Code CLI native package(s) from the bridge`);
+  }
+}
+
 // Pre-download the default profile's full dependency graph into a portable
 // pnpm store shipped beside the app. First launch seeds the user store from
 // it, so resident/market installs run offline (prefer_offline) instead of
@@ -311,7 +353,10 @@ async function stageWarmPnpmStore(resourcesApp, targetPlatform) {
       {
         env: {
           ...process.env,
-          npm_config_registry: "https://registry.npmjs.org",
+          // Broken IPv6 routes are common on CN networks; pnpm should try
+          // IPv4 first instead of stalling until each registry request times out.
+          NODE_OPTIONS: nodeOptionsWithIpv4First(process.env.NODE_OPTIONS),
+          npm_config_registry: npmRegistry,
           // Pin the metadata cache beside the store so it can ship with the
           // app; first launch then resolves the default graph with zero
           // registry round-trips, not just zero tarball downloads.
@@ -326,8 +371,12 @@ async function stageWarmPnpmStore(resourcesApp, targetPlatform) {
     // file: links make pnpm auto-install the resident bundles' peers (react,
     // cordis, ...) exactly as the live profile does.
     "@coreagent/runtime-bundle": `file:${join(resourcesApp, "plugins", "coreagent-runtime")}`,
-    "@agents-anywhere/dsh-bridge-next": `file:${join(resourcesApp, "plugins", "dsh-bridge-next")}`,
   };
+  // The agent bridge is vendored and linked into the profile at first launch,
+  // not installed from the store. Its unique heavy dependencies (the Claude
+  // Code CLI native binary, the meshcall router) ship inside the vendored
+  // bridge node_modules, so keeping the bridge file: link here would bloat the
+  // warm store with ~400MB of binaries the first-launch install never fetches.
   for (const bundle of supervisor.RESIDENT_BUNDLES) {
     dependencies[bundle.name] = bundle.version;
   }
@@ -359,7 +408,7 @@ async function stageWarmPnpmStore(resourcesApp, targetPlatform) {
   // binaries (~450MB) that the real sync never fetches.
   const syncDependencies = { ...dependencies };
   delete syncDependencies["@coreagent/runtime-bundle"];
-  delete syncDependencies["@agents-anywhere/dsh-bridge-next"];
+  delete syncDependencies["@agents-anywhere/dsh-agent-bridge"];
   install(syncDependencies, ["--force"]);
   let files = 0;
   let bytes = 0;
@@ -441,7 +490,7 @@ function copyBridgeRuntimeDependencies(sourceBundle, packagedApp) {
   const destinationRoot = join(
     packagedApp,
     "plugins",
-    "dsh-bridge-next",
+    "dsh-agent-bridge",
     "node_modules",
   );
   mkdirSync(destinationRoot, { recursive: true });
@@ -449,7 +498,7 @@ function copyBridgeRuntimeDependencies(sourceBundle, packagedApp) {
     if (!relativePath.startsWith("node_modules/")) {
       throw new Error(`Unsafe Bridge dependency path: ${relativePath}`);
     }
-    if (relativePath === "node_modules/@agents-anywhere/dsh-bridge-next") {
+    if (relativePath === "node_modules/@agents-anywhere/dsh-agent-bridge") {
       continue;
     }
     const source = join(sourceBundle, relativePath);
@@ -502,16 +551,16 @@ function collectMissingTargetOptionals(treeRoot, targetPlatform) {
     }
   };
   visit(treeRoot);
-  // The Computer Use provider ships its native binaries through optional
-  // dependencies on the dsh-cua-bundle manifest. cross-Windows builds stage
-  // only the host (mac) provider, so explicitly add the target provider as a
-  // direct dependency; the foreign provider is pruned separately by name.
+  // The Computer Use provider ships native binaries outside the default
+  // dependency graph. cross-Windows builds stage only the host (mac)
+  // provider, so explicitly add the target provider as a direct dependency;
+  // the foreign provider is pruned separately by name.
   const cuaProvider =
     targetPlatform === "win32"
       ? "@deepseek-ai/dsh-cua-windows"
       : "@deepseek-ai/dsh-cua-macos";
   if (!existsSync(join(treeRoot, cuaProvider))) {
-    wanted.set(cuaProvider, "0.2.3-alpha.2");
+    wanted.set(cuaProvider, CORE_AGENT_DSH_BASELINE);
   }
   return wanted;
 }
@@ -533,7 +582,11 @@ function augmentTargetOptionals(treeRoot, targetPlatform) {
     )}\n`,
   );
   run("pnpm", ["--dir", scratch, "install", "--ignore-scripts"], {
-    env: { ...process.env, npm_config_prefer_offline: "true" },
+    env: {
+      ...process.env,
+      npm_config_registry: npmRegistry,
+      npm_config_prefer_offline: "true",
+    },
   });
   for (const name of wanted.keys()) {
     const source = join(scratch, "node_modules", name);
@@ -567,41 +620,11 @@ function removeShadowFiles(root) {
   }
 }
 
-// The builder-wide README noise filter also strips the Connector project's
-// README.md, but hatchling reads it as build input (pyproject `readme` field),
-// so uv's editable build fails without it. Restore it after packing.
-function restoreBridgeConnectorReadme(sourceBundle, packagedApp) {
-  const relative = join("lib", "bundled-connector", "README.md");
-  const source = join(sourceBundle, relative);
-  if (!existsSync(source)) {
-    throw new Error(`Missing Connector project readme: ${source}`);
-  }
-  const destination = join(
-    packagedApp,
-    "plugins",
-    "dsh-bridge-next",
-    relative,
-  );
-  mkdirSync(dirname(destination), { recursive: true });
-  cpSync(source, destination);
-}
-
 async function verifyPackagedRuntime(appBundle, platform = process.platform) {
   const resourcesApp =
     platform === "win32"
       ? join(appBundle, "resources", "app")
       : join(appBundle, "Contents", "Resources", "app");
-  const connectorReadme = join(
-    resourcesApp,
-    "plugins",
-    "dsh-bridge-next",
-    "lib",
-    "bundled-connector",
-    "README.md",
-  );
-  if (!existsSync(connectorReadme)) {
-    throw new Error(`Packaged Connector project readme is missing: ${connectorReadme}`);
-  }
   const pluginCatalog = join(
     resourcesApp,
     "node_modules",
@@ -679,10 +702,10 @@ async function verifyPackagedRuntime(appBundle, platform = process.platform) {
     'await import("@coreagent/connector-gateway");',
     'await import("@coreagent/workspace-index");',
     'await import("./plugins/coreagent-runtime/dist/index.js");',
-    'await import("./plugins/dsh-bridge-next/lib/index.js");',
+    'await import("./plugins/dsh-agent-bridge/lib/index.js");',
     'const { createRequire } = await import("node:module");',
-    'const bridgeRequire = createRequire(new URL("./plugins/dsh-bridge-next/package.json", import.meta.url));',
-    'await bridgeRequire("qrcode").toDataURL("coreagent-remote-control");',
+    'const bridgeRequire = createRequire(new URL("./plugins/dsh-agent-bridge/package.json", import.meta.url));',
+    'bridgeRequire.resolve("meshcall/package.json");',
     // The subprocess/sandbox chain statically imports platform-tokened DSH
     // helpers; prove those imports resolve in the packaged tree so a prune
     // regression fails the build instead of the first session create.
@@ -716,7 +739,7 @@ async function verifyPackagedRuntime(appBundle, platform = process.platform) {
       ? [
           'for (const name of ["@deepseek-ai/dsh-subprocess-local", "@deepseek-ai/dsh-sandbox-local", "@deepseek-ai/dsh-win32-process", "@deepseek-ai/dsh-sandbox-windows-acl"]) smokeRequire.resolve(name);',
           'for (const name of ["node-addon-require-builtin-win32-x64-msvc"]) smokeRequire.resolve(name + "/package.json");',
-          'for (const name of ["@dataiku/uv-win32-x64", "meshcall-router-win32-x64"]) bridgeRequire.resolve(name + "/package.json");',
+          'for (const name of ["meshcall-router-win32-x64"]) bridgeRequire.resolve(name + "/package.json");',
         ]
       : [
           'for (const name of ["dsh-subprocess-local", "dsh-sandbox-local"]) {',
@@ -1006,7 +1029,7 @@ if (
 ) {
   throw new Error("Missing built CoreAgent runtime bundle; run `pnpm build` first");
 }
-const bridgeBundle = join(appRoot, "plugins", "dsh-bridge-next");
+const bridgeBundle = join(appRoot, "plugins", "dsh-agent-bridge");
 if (
   !existsSync(join(bridgeBundle, "lib", "index.js")) ||
   !existsSync(join(bridgeBundle, "lib", "client.js")) ||
@@ -1043,7 +1066,7 @@ try {
     join(appDir, "dist-renderer"),
   );
   copyTree(coreAgentBundle, join(appDir, "plugins", "coreagent-runtime"));
-  copyTree(bridgeBundle, join(appDir, "plugins", "dsh-bridge-next"));
+  copyTree(bridgeBundle, join(appDir, "plugins", "dsh-agent-bridge"));
   copyTree(
     join(appRoot, "compatibility"),
     join(appDir, "compatibility"),
@@ -1308,18 +1331,18 @@ try {
     targetPlatform,
   );
   copyBridgeRuntimeDependencies(bridgeBundle, builtResourcesApp);
-  restoreBridgeConnectorReadme(bridgeBundle, builtResourcesApp);
-  // The vendored bridge tree comes from a macOS DSH NEXT bundle: drop the
-  // foreign-platform natives (name rule only, devArtifacts stays off so the
+  // The vendored bridge tree carries host-platform natives: drop the
+  // foreign-platform ones (name rule only, devArtifacts stays off so the
   // opentelemetry build/src runtime dirs survive) and fetch the target ones.
   const bridgeNodeModules = join(
     builtResourcesApp,
     "plugins",
-    "dsh-bridge-next",
+    "dsh-agent-bridge",
     "node_modules",
   );
   prunePackagedTree(bridgeNodeModules, targetPlatform, false);
   augmentTargetOptionals(bridgeNodeModules, targetPlatform);
+  pruneClaudeCliBinaries(bridgeNodeModules);
   const warmStore = await stageWarmPnpmStore(builtResourcesApp, targetPlatform);
   console.log(
     `[package] warm pnpm store: ${warmStore.files} files, ${(warmStore.bytes / 1048576).toFixed(1)}MB`,
@@ -1370,46 +1393,68 @@ try {
     adHocSignMacAppBundle(builtAppBundle);
   }
   mkdirSync(outputDir, { recursive: true });
-  rmSync(finalArchive, { force: true });
   if (target === "win") {
+    rmSync(finalArchive, { force: true });
     const installer = join(builderOutput, "CoreAgent-win-x64-setup.exe");
     if (!existsSync(installer)) {
       throw new Error(`Expected Windows installer was not created: ${installer}`);
     }
     cpSync(installer, finalArchive);
-  } else {
-    run("ditto", [
-      "-c",
-      "-k",
-      "--sequesterRsrc",
-      "--keepParent",
-      builtAppBundle,
-      finalArchive,
-    ]);
-  }
-  const checksum = spawnSync("shasum", ["-a", "256", finalArchive], {
-    encoding: "utf8",
-  });
-  if (checksum.status !== 0) {
-    throw new Error(
-      `Failed to compute SHA-256: ${checksum.stderr || checksum.stdout || "unknown error"}`,
+    const checksum = spawnSync("shasum", ["-a", "256", finalArchive], {
+      encoding: "utf8",
+    });
+    if (checksum.status !== 0) {
+      throw new Error(
+        `Failed to compute SHA-256: ${checksum.stderr || checksum.stdout || "unknown error"}`,
+      );
+    }
+    const digest = checksum.stdout.trim().split(/\s+/)[0];
+    if (digest === undefined || !/^[a-f0-9]{64}$/i.test(digest)) {
+      throw new Error(`Unexpected SHA-256 output: ${checksum.stdout.trim()}`);
+    }
+    const archiveName = finalArchive.split(/[\\/]/).at(-1);
+    // Both installers ship from the same checksum file: keep the other
+    // platform's line instead of truncating it.
+    const previous = existsSync(checksumFile)
+      ? readFileSync(checksumFile, "utf8")
+          .split(/\r?\n/u)
+          .filter((line) => line.trim() !== "" && !line.endsWith(`  ${archiveName}`))
+      : [];
+    writeFileSync(
+      checksumFile,
+      [...previous, `${digest}  ${archiveName}`].join("\n") + "\n",
     );
-  }
-  const digest = checksum.stdout.trim().split(/\s+/)[0];
-  if (digest === undefined || !/^[a-f0-9]{64}$/i.test(digest)) {
-    throw new Error(`Unexpected SHA-256 output: ${checksum.stdout.trim()}`);
-  }
-  const archiveName = finalArchive.split(/[\\/]/).at(-1);
-  // Both installers ship from the same checksum file: keep the other
-  // platform's line instead of truncating it.
-  const previous = existsSync(checksumFile)
-    ? readFileSync(checksumFile, "utf8")
+    console.log(finalArchive);
+    console.log(checksumFile);
+  } else {
+    // Hand the signed bundle straight to package_dmg.mjs. Keeping a ZIP as an
+    // intermediate doubled disk usage and its AppleDouble files polluted
+    // dist-packages.
+    rmSync(macPayloadDir, { recursive: true, force: true });
+    mkdirSync(macPayloadDir, { recursive: true });
+    run("ditto", [builtAppBundle, macPayloadApp]);
+
+    // Drop stale Mac ZIP artifacts and AppleDouble metadata from older builds.
+    rmSync(join(outputDir, "CoreAgent-mac-arm64.zip"), { force: true });
+    for (const entry of readdirSync(outputDir)) {
+      if (entry === ".DS_Store" || entry.startsWith("._")) {
+        rmSync(join(outputDir, entry), { recursive: true, force: true });
+      }
+    }
+    if (existsSync(checksumFile)) {
+      const kept = readFileSync(checksumFile, "utf8")
         .split(/\r?\n/u)
-        .filter((line) => line.trim() !== "" && !line.endsWith(`  ${archiveName}`))
-    : [];
-  writeFileSync(checksumFile, [...previous, `${digest}  ${archiveName}`].join("\n") + "\n");
-  console.log(finalArchive);
-  console.log(checksumFile);
+        .filter(
+          (line) =>
+            line.trim() !== "" && !line.trim().endsWith("  CoreAgent-mac-arm64.zip"),
+        );
+      writeFileSync(
+        checksumFile,
+        kept.length > 0 ? `${kept.join("\n")}\n` : "",
+      );
+    }
+    console.log(macPayloadApp);
+  }
 } finally {
   rmSync(stagingRoot, { recursive: true, force: true });
 }

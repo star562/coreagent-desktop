@@ -9,6 +9,7 @@ import {
   type OpenDialogOptions,
 } from "electron";
 import { appendFileSync, existsSync } from "node:fs";
+import { setDefaultResultOrder } from "node:dns";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
@@ -31,8 +32,15 @@ import { DesktopController } from "./controller.js";
 import { ExitCoordinator } from "./exit-coordinator.js";
 import { bundleInstallErrorCode } from "./profile-installer.js";
 import { WINDOWS_TITLEBAR_HEIGHT } from "./titlebar.cjs";
+import { startupTrace, traceAsync } from "./startup-trace.js";
 
 const __dirname = fileURLToPath(new URL(".", import.meta.url));
+startupTrace("main:module-loaded", {
+  uptimeMs: Math.round(process.uptime() * 1000),
+});
+// Prefer IPv4 in the Electron main process too; networks with a broken IPv6
+// route otherwise stall registry/preflight fetches until timeout.
+setDefaultResultOrder("ipv4first");
 const appRoot = app.isPackaged
   ? app.getAppPath()
   : join(__dirname, "..", "..", "..");
@@ -199,11 +207,13 @@ async function loadAuthenticatedHarness(): Promise<void> {
   }
   safeModeActive = controller.getRuntimeSafeMode();
   harnessOrigin = new URL(authenticatedUrl).origin;
-  await window.loadURL(authenticatedUrl);
+  // Never trace the authenticated URL itself: it carries the runtime token.
+  startupTrace("harness:load-url:begin", { origin: harnessOrigin });
+  await traceAsync("harness:load-url", () => window!.loadURL(authenticatedUrl));
   await window.webContents.executeJavaScript(
     'history.replaceState(null, "", "/")',
   );
-  await setDocumentIdentity(window);
+  startupTrace("harness:ready", { origin: harnessOrigin });
 }
 
 async function reloadHarnessRuntime(): Promise<void> {
@@ -567,8 +577,8 @@ function registerIpc(target: DesktopController): void {
     } catch {
       return { ok: false, message: "授权地址格式无效" };
     }
-    if (target.protocol !== "https:") {
-      return { ok: false, message: "只允许打开 HTTPS 地址" };
+    if (target.protocol !== "https:" && target.protocol !== "http:") {
+      return { ok: false, message: "只允许打开 HTTP/HTTPS 地址" };
     }
     // Return only after the OS accepts the URL. Reporting success while the
     // shell rejects it leaves the UI showing a dead authorization state.
@@ -618,6 +628,10 @@ async function setDocumentIdentity(target: BrowserWindow): Promise<void> {
         if (document.documentElement.dataset.coreagentPlatform !== platform) {
           document.documentElement.dataset.coreagentPlatform = platform;
         }
+        document.documentElement.toggleAttribute(
+          "data-fullscreen",
+          ${JSON.stringify(target.isFullScreen())},
+        );
         applyTitle();
         if (!document.head) return;
         window.__coreagentTitleObserver?.disconnect();
@@ -653,6 +667,7 @@ async function announceSafeMode(): Promise<void> {
 async function createWindow(): Promise<void> {
   if (window !== null || creatingWindow) return;
   creatingWindow = true;
+  startupTrace("window:create:begin");
   try {
     window = new BrowserWindow({
       width: 1440,
@@ -690,6 +705,7 @@ async function createWindow(): Promise<void> {
         devTools: !app.isPackaged,
       },
     });
+    startupTrace("window:created");
 
     const devIcon = join(appRoot, "apps", "desktop", "build", "CoreAgent.png");
     if (!app.isPackaged && process.platform === "darwin" && existsSync(devIcon)) {
@@ -705,7 +721,10 @@ async function createWindow(): Promise<void> {
         ) {
           const target = parsed.searchParams.get("url");
           const external = target === null ? null : new URL(target);
-          if (external !== null && external.protocol === "https:") {
+          if (
+            external !== null &&
+            (external.protocol === "https:" || external.protocol === "http:")
+          ) {
             openExternal(external.toString());
           }
         } else {
@@ -735,10 +754,40 @@ async function createWindow(): Promise<void> {
       event.preventDefault();
       window?.setTitle(windowTitle());
     });
+    // Documents get their identity from dom-ready only. did-finish-load used to
+    // run the same injected script a second time and loadAuthenticatedHarness()
+    // ran it a third time after loadURL resolved; both duplicated main-thread
+    // work on the critical startup path.
+    window.webContents.on(
+      "did-start-navigation",
+      (_event, _url, isInPlace, isMainFrame) => {
+        if (isMainFrame && !isInPlace) startupTrace("web:navigation:start");
+      },
+    );
     window.webContents.on("dom-ready", () => {
+      startupTrace("web:dom-ready");
       if (window !== null) void setDocumentIdentity(window);
     });
     window.webContents.on("did-finish-load", () => {
+      startupTrace("web:did-finish-load");
+    });
+    window.webContents.on(
+      "did-fail-load",
+      (_event, errorCode, errorDescription, _validatedUrl, isMainFrame) => {
+        startupTrace("web:did-fail-load", {
+          errorCode,
+          errorDescription,
+          isMainFrame,
+        });
+      },
+    );
+    window.webContents.on("did-stop-loading", () => {
+      startupTrace("web:did-stop-loading");
+    });
+    window.on("enter-full-screen", () => {
+      if (window !== null) void setDocumentIdentity(window);
+    });
+    window.on("leave-full-screen", () => {
       if (window !== null) void setDocumentIdentity(window);
     });
     window.on("close", (event) => {
@@ -758,11 +807,16 @@ async function createWindow(): Promise<void> {
         }
       });
     }
-    window.once("ready-to-show", () => window?.show());
+    window.once("ready-to-show", () => {
+      startupTrace("window:ready-to-show");
+      window?.show();
+      startupTrace("window:shown");
+    });
 
     await window.loadFile(bootPage, {
       query: { safe: safeModeActive ? "1" : "0" },
     });
+    startupTrace("boot-page:loaded");
 
     try {
       controller = new DesktopController(appRoot, {
@@ -770,6 +824,7 @@ async function createWindow(): Promise<void> {
           !app.isPackaged && process.env.CORECONA_ALLOW_UNVERIFIED_DSH === "1",
         flavor: app.isPackaged ? "production" : "dev",
       });
+      startupTrace("controller:constructed");
       configureSessionPermissions();
       registerIpc(controller);
 
@@ -781,13 +836,18 @@ async function createWindow(): Promise<void> {
       } catch (error) {
         console.error("[startup:connector-migration]", error);
       }
+      startupTrace("connector-catalog:migrated");
 
-      const result = await controller.startRuntime(requestedSafeMode);
+      const result = await traceAsync("controller.startRuntime", () =>
+        controller!.startRuntime(requestedSafeMode),
+      );
       const authenticatedUrl = controller.getHarnessAuthenticatedUrl();
       if (!result.ok || authenticatedUrl === null) {
         throw new Error(result.message || "DSH Runtime 未返回可用地址");
       }
-      await loadAuthenticatedHarness();
+      await traceAsync("loadAuthenticatedHarness", () =>
+        loadAuthenticatedHarness(),
+      );
       await announceSafeMode();
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -842,7 +902,12 @@ if (!hasSingleInstanceLock) {
     window.focus();
   });
 
-  app.whenReady().then(createWindow).catch((error: unknown) => {
+  app.whenReady().then(() => {
+    startupTrace("app:when-ready", {
+      uptimeMs: Math.round(process.uptime() * 1000),
+    });
+    return createWindow();
+  }).catch((error: unknown) => {
     const message = error instanceof Error ? error.stack ?? error.message : String(error);
     console.error("[startup:when-ready]", message);
     dialog.showErrorBox("CoreAgent 启动失败", message.slice(0, 2_000));

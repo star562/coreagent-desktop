@@ -3,7 +3,7 @@ packages:
   - packages/*
   - connectors/*
   - plugins/*
-  - "!plugins/dsh-bridge-next"
+  - "!plugins/dsh-agent-bridge"
 
 onlyBuiltDependencies:
   - electron

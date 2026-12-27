@@ -31,7 +31,70 @@ export const inject = [
   "mcpManager",
   "agents",
   "typert",
+  "pluginManager",
 ];
+
+// Official DSH connectors ship in lockstep with the harness; keep this aligned
+// with the bundle's engines.dsh and the runtime-supervisor baseline.
+const OFFICIAL_CONNECTOR_BASELINE = "0.3.0-rc.4";
+
+/**
+ * The upstream connector catalogue can resolve an official connector to its
+ * `0.0.0-stage` registry placeholder, whose package.json declares no dsh.bundle,
+ * so `inspect` and `installBundle` refuse it ("declares no dsh.bundle"). The
+ * real baseline release ships a proper bundle. Rewrite only that staging spec
+ * to the baseline before either upstream preflight runs. The typert remote
+ * dispatcher resolves methods with Reflect.get on the service instance, so
+ * own-property wrappers intercept every client call without touching the
+ * pinned DSH packages.
+ */
+type PluginManagerMethod = (...args: unknown[]) => unknown;
+interface OfficialConnectorPluginManager {
+  inspect?: PluginManagerMethod;
+  installBundle?: PluginManagerMethod;
+  __coreagentConnectorSpecPatched?: boolean;
+}
+
+export function patchOfficialConnectorInstall(ctx: CordisContext): void {
+  const normalizeSpec = (spec: unknown): unknown => {
+    if (typeof spec !== "string") return spec;
+    const match = /^(@deepseek-ai\/dsh-[a-z0-9-]+)@(.+)$/u.exec(spec.trim());
+    if (match && match[2] && match[2].replace(/^[\^~]/u, "") === "0.0.0-stage") {
+      return `${match[1]}@${OFFICIAL_CONNECTOR_BASELINE}`;
+    }
+    return spec;
+  };
+  const tryPatch = (): boolean => {
+    const manager = ctx.get?.("pluginManager") as
+      | OfficialConnectorPluginManager
+      | undefined;
+    if (!manager || typeof manager.installBundle !== "function") return false;
+    if (manager.__coreagentConnectorSpecPatched) return true;
+    const wrap = (method: "inspect" | "installBundle"): void => {
+      const original = manager[method];
+      if (typeof original !== "function") return;
+      const bound = original.bind(manager) as PluginManagerMethod;
+      manager[method] = (...args: unknown[]) => {
+        if (args.length > 0) args[0] = normalizeSpec(args[0]);
+        return bound(...args);
+      };
+    };
+    wrap("inspect");
+    wrap("installBundle");
+    manager.__coreagentConnectorSpecPatched = true;
+    return true;
+  };
+  if (tryPatch()) return;
+  // The plugin-manager service may register slightly after this bundle applies;
+  // the typert dispatcher resolves methods dynamically, so a deferred wrapper
+  // still intercepts every later install call.
+  let attempts = 0;
+  const timer = setInterval(() => {
+    attempts += 1;
+    if (tryPatch() || attempts >= 40) clearInterval(timer);
+  }, 250);
+  ctx.effect?.(() => () => clearInterval(timer));
+}
 
 export interface Config {
   heartbeatIntervalMs?: number;
@@ -210,6 +273,11 @@ const SKILL_COLORS = [
   "cyan",
   "rose",
 ] as const;
+
+// DSH sends every eagerly registered MCP tool to each model request. Keep one
+// on-demand loader per connector so large connector catalogs stay below
+// provider tool-count limits such as Azure OpenAI's 128-tool cap.
+const CONNECTOR_TOOL_LOADING = "on-demand" as const;
 
 const SKILLS_CREATE_GUIDE = `# 创建技能
 
@@ -760,9 +828,27 @@ function safePersona(text: string): string {
   return text;
 }
 
+type ExpertWatcher = {
+  on(event: "error", listener: (error: Error) => void): unknown;
+  close(): void;
+};
+
+type ExpertWatcherFactory = (
+  directory: string,
+  options: { persistent?: boolean },
+  listener: (event: string, filename: string | null) => void,
+) => ExpertWatcher;
+
+const defaultExpertWatcherFactory: ExpertWatcherFactory = (
+  directory,
+  options,
+  listener,
+) => watch(directory, options, listener);
+
 export async function restoreExperts(
   ctx: CordisContext,
   home: string,
+  watcherFactory: ExpertWatcherFactory = defaultExpertWatcherFactory,
 ): Promise<() => void> {
   const path = join(home, "coreagent", "experts.json");
   const expertsRoot = join(home, "coreagent", "experts");
@@ -886,23 +972,46 @@ export async function restoreExperts(
     }, 80);
   };
 
-  await restoreAll();
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const watcher = watch(dirname(path), { persistent: false }, (_event, name) => {
-    if (name !== null && name !== basename(path)) return;
-    scheduleRestore();
-  });
+  await restoreAll();
+  // A watcher failure (EMFILE, ENOSPC, a network home that stops answering)
+  // must never abort Runtime startup. Losing live reload is acceptable; losing
+  // the runtime is not.
+  let watcher: ExpertWatcher | null = null;
+  try {
+    watcher = watcherFactory(
+      dirname(path),
+      { persistent: false },
+      (_event, name) => {
+        if (name !== null && name !== basename(path)) return;
+        scheduleRestore();
+      },
+    );
+    watcher.on("error", (error) => {
+      ctx.logger?.(error);
+    });
+  } catch (error) {
+    ctx.logger?.(error);
+  }
   return () => {
     stopped = true;
     if (pending !== undefined) clearTimeout(pending);
-    watcher.close();
+    if (watcher === null) return;
+    const active = watcher;
+    watcher = null;
+    try {
+      active.close();
+    } catch (error) {
+      ctx.logger?.(error);
+    }
   };
 }
 
-function restoreConnectors(
+export function restoreConnectors(
   ctx: CordisContext,
   home: string,
   authorizationAttempts: Map<string, ConnectorAuthorizationAttempt>,
+  watcherFactory: ExpertWatcherFactory = defaultExpertWatcherFactory,
 ): () => void {
   const path = join(home, "coreagent", "connectors.json");
   const disposers = new Map<string, () => void>();
@@ -1074,7 +1183,7 @@ function restoreConnectors(
           env: {},
           cwd: home,
           startupTimeoutMs: 30_000,
-          toolLoading: "eager",
+          toolLoading: CONNECTOR_TOOL_LOADING,
         });
       } else {
         const url = typeof connector.url === "string" ? connector.url : "";
@@ -1096,7 +1205,7 @@ function restoreConnectors(
             ) ||
             url.includes("${credential:"),
           startupTimeoutMs: 30_000,
-          toolLoading: "eager",
+          toolLoading: CONNECTOR_TOOL_LOADING,
           ...(typeof connector.oauthCredentialKey === "string" &&
           /^mcp-client\/[a-z][a-z0-9-]*$/.test(connector.oauthCredentialKey)
             ? {
@@ -1152,7 +1261,7 @@ function restoreConnectors(
   // write-temp-then-rename save. Watching the file alone can miss the first
   // install when its parent directory changes identity.
   try {
-    const watcher = watch(
+    const watcher = watcherFactory(
       join(home, "coreagent"),
       { persistent: false },
       (_event, filename) => {
@@ -1170,7 +1279,11 @@ function restoreConnectors(
     );
     watcher.on("error", (error) => ctx.logger?.(error));
     return () => {
-      watcher.close();
+      try {
+        watcher.close();
+      } catch (error) {
+        ctx.logger?.(error);
+      }
       if (pending !== undefined) clearTimeout(pending);
       for (const dispose of disposers.values()) {
         try {
@@ -1214,6 +1327,7 @@ export async function apply(
   config: Config = {},
 ): Promise<void> {
   installLegacyRootAccessor(ctx);
+  patchOfficialConnectorInstall(ctx);
   const home = process.env.DSH_HOME;
   if (home === undefined || home.trim() === "") {
     throw new Error("coreagent-runtime-spine: DSH_HOME is required");

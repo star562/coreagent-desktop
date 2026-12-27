@@ -12,6 +12,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -34,8 +35,8 @@ const PROFILE_NAME = "coreagent-p0";
 const CORE_AGENT_RUNTIME_BUNDLE = "@coreagent/runtime-bundle";
 export const OFFICIAL_PLUGIN_MARKET_BUNDLE = "@deepseek-ai/dsh-experimental-plugin-market-bundle";
 const REMOTE_CONTROL_BUNDLE = {
-  name: "@agents-anywhere/dsh-bridge-next",
-  version: "2.2.0-desktop.cb364f42d2f3f.r2afb7d8b",
+  name: "@agents-anywhere/dsh-agent-bridge",
+  version: "1.2.1",
   runtimeVersion: CORE_AGENT_DSH_BASELINE,
 } as const;
 const MAX_OUTPUT_BYTES = 80_000;
@@ -65,25 +66,7 @@ export interface ResidentCompatibilityRecord {
   }>;
 }
 
-const PROFILE_COMPATIBILITY_PATCHES: ProfileCompatibilityPatch[] = [
-  {
-    // 5.35.2 declares a client-inject entry for a package DSH 0.2.3 never
-    // published. Its client bundle only imports React and registers through
-    // `slots`/`locale`, so dropping the unused declaration is the narrow fix
-    // for the red "1 entry did not activate" banner in Plugin management.
-    id: "connect-workbuddy-unpublished-settings-client-5.35.2",
-    name: "dsh-connect-workbuddy",
-    version: "5.35.2",
-    file: "package.json",
-    sourceSha256:
-      "24f28607a3babbc1552f65fc07b7957b70315f26e4527e8f1d9ecf9c615056dd",
-    targetSha256:
-      "0a99916aa2b5aaa16b6c68cf749e63b544792ed77f5926b828bf252c20157284",
-    source:
-      '        "@deepseek-ai/dsh-client-ui-settings",\n        "@deepseek-ai/dsh-client-ui-slots",\n        "@deepseek-ai/dsh-client-ui-settings-plugins",\n        "@deepseek-ai/dsh-client-locale"',
-    target:
-      '        "@deepseek-ai/dsh-client-ui-settings",\n        "@deepseek-ai/dsh-client-ui-slots",\n        "@deepseek-ai/dsh-client-locale"',
-  },
+export const PROFILE_COMPATIBILITY_PATCHES: ProfileCompatibilityPatch[] = [
   {
     id: "workspace-menu-cordis-root-2.1.0",
     name: "@0imzero/dsh-workspace-menu",
@@ -95,6 +78,19 @@ const PROFILE_COMPATIBILITY_PATCHES: ProfileCompatibilityPatch[] = [
       "8e8cbd52a4a57a4f4f8de78d3d3ef70635c31baad472ee497347f2c6cafc9f76",
     source: "const key = ctx.root ?? ctx;",
     target: 'const key = ctx[Symbol.for("cordis.root")] ?? ctx;',
+  },
+  {
+    id: "memsearch-default-config-fast-path-0.1.14",
+    name: "@zilliz/memsearch-dsh",
+    version: "0.1.14",
+    file: "index.js",
+    sourceSha256:
+      "24b5747c8f2ee666b00f26fae380bf25a675dce7ec0273ae7000f418bb6ee1be",
+    targetSha256:
+      "446f4cdc713311d678b63f4860e9d6f5decdd337e2449201d353280471b33cbf",
+    source: "function readMemsearchConfigValue(memsearchCmd, key) {\n  try {",
+    target:
+      "function readMemsearchConfigValue(memsearchCmd, key) {\n  const defaults = {\n    'plugins.dsh.summarize.provider': null,\n    'plugins.dsh.summarize.model': null,\n    'plugins.dsh.summarize.enabled': 'true',\n    'milvus.uri': '~/.memsearch/milvus.db',\n  }\n  if (\n    Object.prototype.hasOwnProperty.call(defaults, key) &&\n    !existsSync(join(homedir(), '.memsearch', 'config.toml'))\n  ) {\n    return { ok: true, value: defaults[key] }\n  }\n  try {",
   },
 ];
 
@@ -164,6 +160,23 @@ export function recordResidentCompatibility(
       };
     }),
   };
+  const unchanged =
+    previous !== null &&
+    typeof previous.recordedAt === "string" &&
+    previous.schema === next.schema &&
+    previous.dshVersion === next.dshVersion &&
+    JSON.stringify(previous.bundles) === JSON.stringify(next.bundles);
+  if (unchanged && previous !== null) {
+    next.recordedAt = previous.recordedAt;
+    if (process.platform !== "win32") {
+      try {
+        if ((statSync(path).mode & 0o777) !== 0o600) chmodSync(path, 0o600);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+    }
+    return { path, drift };
+  }
   writeJsonAtomic(path, next);
   chmodSync(path, 0o600);
   return { path, drift };
@@ -447,7 +460,26 @@ export function repairProfileBundleCompatibility(
   }
 
   for (const patch of patches) {
-    if (profile.dependencies?.[patch.name] !== patch.version) continue;
+    const dependencySpec = profile.dependencies?.[patch.name];
+    const exactMatch = dependencySpec === patch.version;
+    const rangeMatch =
+      !exactMatch &&
+      typeof dependencySpec === "string" &&
+      semver.validRange(dependencySpec) !== null &&
+      semver.satisfies(patch.version, dependencySpec);
+    if (!exactMatch && !rangeMatch) continue;
+    if (rangeMatch) {
+      const installedVersion = installedPackageVersion(
+        join(
+          paths.profileDir,
+          "node_modules",
+          ...patch.name.split("/"),
+        ),
+      );
+      if (installedVersion !== null && installedVersion !== patch.version) {
+        continue;
+      }
+    }
     try {
       const applied = applyProfileCompatibilityPatch(paths.profileDir, patch);
       if (applied) result.patched.push(patch.id);
@@ -488,18 +520,20 @@ const PINNED_BUNDLE_REQUIRED_PEERS: Record<string, readonly string[]> = {
     "@deepseek-ai/dsh-tools",
     "@deepseek-ai/dsh-typert-protocol",
   ],
-  "@agents-anywhere/dsh-bridge-next": [
+  "@agents-anywhere/dsh-agent-bridge": [
     "@deepseek-ai/cordis",
-    "@deepseek-ai/dsh-llm",
-    "@deepseek-ai/dsh-session",
+    "@deepseek-ai/dsh-client-connection",
+    "@deepseek-ai/dsh-home-paths",
+    "@deepseek-ai/dsh-mcp-client",
+    "@deepseek-ai/dsh-scope",
     "@deepseek-ai/dsh-typert-protocol",
     "@deepseek-ai/schemastery",
   ],
 };
 
 const PINNED_BUNDLE_VERSIONS: Record<string, string> = {
-  "dsh-connect-workbuddy": "5.35.2",
-  "dsh-armory": "2.5.19",
+  "dsh-connect-workbuddy": "5.43.1",
+  "dsh-armory": "2.5.21",
   [REMOTE_CONTROL_BUNDLE.name]: REMOTE_CONTROL_BUNDLE.version,
 };
 
@@ -514,7 +548,7 @@ export function repairPinnedBundlePeerLinks(
   appRoot: string,
   coreAgentHome: string,
   bundleName = "dsh-connect-workbuddy",
-  bundleVersion = "5.35.2",
+  bundleVersion = "5.43.1",
   profileName = PROFILE_NAME,
 ): PinnedPeerLinkRepairResult {
   const result: PinnedPeerLinkRepairResult = {
@@ -895,10 +929,31 @@ export function friendlyInstallError(
   return new BundleInstallError(raw, "install-failed");
 }
 
+/**
+ * Official DSH connectors are published in lockstep with the harness, but the
+ * registry also carries a `0.0.0-stage` placeholder whose package.json declares
+ * no dsh.bundle. The connector catalogue can resolve to that placeholder, which
+ * then fails the bundle inspection. For official @deepseek-ai/dsh-* packages
+ * requested at the staging placeholder, install the verified baseline version
+ * instead; explicit user-chosen versions are left untouched.
+ */
+function normalizeOfficialConnectorRequest(
+  request: HarnessBundleInstallRequest,
+): HarnessBundleInstallRequest {
+  if (
+    request.name.startsWith("@deepseek-ai/dsh-") &&
+    request.version === "0.0.0-stage"
+  ) {
+    return { ...request, version: CORE_AGENT_DSH_BASELINE };
+  }
+  return request;
+}
+
 export async function installProfileBundle(
   options: ProfileBundleInstallOptions,
 ): Promise<HarnessBundleInstallResult> {
-  const { appRoot, coreAgentHome, request } = options;
+  const { appRoot, coreAgentHome } = options;
+  const request = normalizeOfficialConnectorRequest(options.request);
   const profileName = options.profileName ?? PROFILE_NAME;
   const paths = profileBundlePaths(coreAgentHome, request.name, profileName);
   const pnpmBin = join(
@@ -1012,7 +1067,7 @@ export async function installProfileBundle(
 
   try {
     const manifest = readBundleManifest(paths.bundleManifest);
-    validateBundleManifest(manifest, request);
+    const isBundle = validateBundleManifest(manifest, request);
 
     const peerRepair = repairPinnedBundlePeerLinks(
       appRoot,
@@ -1050,12 +1105,23 @@ export async function installProfileBundle(
       );
     }
 
-    enableProfileBundle(
-      paths.profileManifest,
-      request.name,
-      request.version,
-      sourceType === "npm" ? undefined : spec,
-    );
+    if (isBundle) {
+      enableProfileBundle(
+        paths.profileManifest,
+        request.name,
+        request.version,
+        sourceType === "npm" ? undefined : spec,
+      );
+    } else {
+      // Plain connector/MCP dependency: record it so DSH's connector machinery
+      // can load it, but do not register a profile bundle layer it never declared.
+      enableProfileDependency(
+        paths.profileManifest,
+        request.name,
+        request.version,
+        sourceType === "npm" ? undefined : spec,
+      );
+    }
     ensureCoreAgentRuntimeBundleLink(appRoot, paths.profileDir);
     if (request.compatibilityOverride !== undefined) {
       writeCompatibilityOverride(
@@ -1203,7 +1269,7 @@ export async function syncProfilePeerDependencies(
 	// and branding bundle after a fresh install. Relink only registry packages,
 	// then restore the local links explicitly below.
 	delete dependencies[CORE_AGENT_RUNTIME_BUNDLE];
-	delete dependencies["@agents-anywhere/dsh-bridge-next"];
+	delete dependencies["@agents-anywhere/dsh-agent-bridge"];
   const extraOverrides: Record<string, string> = {};
   // Lockfile entries survive override edits, so drop it before re-resolving.
   const lockfilePath = join(paths.profileDir, "pnpm-lock.yaml");
@@ -1289,9 +1355,9 @@ export async function syncProfilePeerDependencies(
   if (!(CORE_AGENT_RUNTIME_BUNDLE in current)) {
     current[CORE_AGENT_RUNTIME_BUNDLE] = "file:../../../../plugins/coreagent-runtime";
   }
-	if (!("@agents-anywhere/dsh-bridge-next" in current)) {
-	  current["@agents-anywhere/dsh-bridge-next"] =
-	    "file:../../../../plugins/dsh-bridge-next";
+	if (!("@agents-anywhere/dsh-agent-bridge" in current)) {
+	  current["@agents-anywhere/dsh-agent-bridge"] =
+	    "file:../../../../plugins/dsh-agent-bridge";
 	}
 	writeJsonAtomic(paths.profileManifest, { ...final, dependencies: current });
   chmodSync(paths.profileManifest, 0o600);
@@ -1560,7 +1626,7 @@ function assertExistingDependenciesInstalled(
 function validateBundleManifest(
   manifest: BundleManifest,
   request: HarnessBundleInstallRequest,
-): void {
+): boolean {
   if (manifest.name !== request.name) {
     throw new Error(
       `安装包名称不一致：期望 ${request.name}，实际 ${String(manifest.name)}`,
@@ -1571,11 +1637,12 @@ function validateBundleManifest(
       `安装包版本不一致：期望 ${request.version}，实际 ${String(manifest.version)}`,
     );
   }
-  if (manifest.dsh?.bundle === undefined) {
-    throw new Error(
-      `${request.name}@${request.version} 没有声明 DSH Bundle 入口，不能作为插件启用。`,
-    );
-  }
+  // Official DSH connectors (e.g. @deepseek-ai/dsh-wecom) and other plain
+  // MCP/connector packages may ship without a dsh.bundle entry. They install
+  // as ordinary dependencies and are loaded by DSH's connector machinery, not
+  // as profile bundle layers. Only name/version integrity is hard-required;
+  // the caller decides whether to enable a bundle layer or a plain dependency.
+  return manifest.dsh?.bundle !== undefined;
 }
 
 function ensureCoreAgentRuntimeBundleLink(
@@ -1602,11 +1669,11 @@ function ensureCoreAgentRuntimeBundleLink(
 
 function ensureBridgeBundleLink(appRoot: string, profileDir: string): void {
   const scopeDir = join(profileDir, "node_modules", "@agents-anywhere");
-  const linkPath = join(scopeDir, "dsh-bridge-next");
+  const linkPath = join(scopeDir, "dsh-agent-bridge");
   const bundleSource = join(
     unpackedAppRoot(appRoot),
     "plugins",
-    "dsh-bridge-next",
+    "dsh-agent-bridge",
   );
   mkdirSync(scopeDir, { recursive: true, mode: 0o700 });
   removeTreeSync(linkPath);
@@ -1754,6 +1821,27 @@ export function enableProfileBundle(
   writeJsonAtomic(profileManifestPath, profile);
 }
 
+/**
+ * Record a plain (non-bundle) dependency without adding a profile bundle layer.
+ * Official DSH connectors and MCP-only packages install this way: DSH loads
+ * them through its connector machinery rather than as a cordis bundle patch.
+ */
+export function enableProfileDependency(
+  profileManifestPath: string,
+  name: string,
+  version: string,
+  dependencySpec?: string,
+): void {
+  const profile = JSON.parse(
+    readFileSync(profileManifestPath, "utf8"),
+  ) as ProfileManifest;
+  profile.dependencies = {
+    ...(profile.dependencies ?? {}),
+    [name]: dependencySpec ?? version,
+  };
+  writeJsonAtomic(profileManifestPath, profile);
+}
+
 export function ensureOfficialPluginMarketBundle(
   profileManifestPath: string,
   runtimeVersion: string,
@@ -1827,6 +1915,14 @@ function writeJsonAtomic(path: string, value: unknown): void {
   renameSync(temporary, path);
 }
 
+function nodeOptionsWithIpv4First(current: string | undefined): string {
+  const value = current?.trim() ?? "";
+  if (/(^|\s)--dns-result-order=/.test(value)) return value;
+  return value === ""
+    ? "--dns-result-order=ipv4first"
+    : `${value} --dns-result-order=ipv4first`;
+}
+
 export function isolatedPnpmEnvironment(
   appRoot: string,
   coreAgentHome: string,
@@ -1866,6 +1962,9 @@ export function isolatedPnpmEnvironment(
     LC_ALL: process.env.LC_ALL,
     CI: "1",
     NO_COLOR: "1",
+    // Avoid stalled registry lookups on networks whose IPv6 route is broken;
+    // pnpm and its npm child both inherit this Node option.
+    NODE_OPTIONS: nodeOptionsWithIpv4First(process.env.NODE_OPTIONS),
     PNPM_HOME: join(coreAgentHome, "pnpm-home"),
     // Keep pnpm on CoreAgent's private store even when a user-level
     // .npmrc points at a different store directory.
@@ -1873,9 +1972,9 @@ export function isolatedPnpmEnvironment(
     // Deterministic metadata cache location (the default follows HOME and
     // differs per platform); first launch seeds it from the bundled cache.
     npm_config_cache_dir: join(coreAgentHome, "pnpm-home", "cache"),
-    // Some user .npmrc files pin a regional mirror that may be unavailable.
-    // Use the public registry unless the catalog explicitly asks otherwise.
-    npm_config_registry: "https://registry.npmjs.org",
+    // The bundled warm store and metadata cache are populated from npmmirror;
+    // keep pnpm aligned with that cache for fast, reliable first-launch installs.
+    npm_config_registry: "https://registry.npmmirror.com",
     // Prefer the private store when a package is already cached; this avoids
     // a cold 200-package resolution + download on every plugin reinstall and
     // is a big chunk of the perceived slowness on Windows (Defender scans the

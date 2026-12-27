@@ -17,15 +17,18 @@ import { basename, join, resolve } from "node:path";
 
 const appRoot = resolve(import.meta.dirname, "..");
 const outputDir = join(appRoot, "dist-packages");
-const archive = join(outputDir, "CoreAgent-mac-arm64.zip");
+const payloadDir = join(outputDir, ".CoreAgent-mac-payload");
+const payloadApp = join(payloadDir, "CoreAgent.app");
 const dmg = join(outputDir, "CoreAgent-mac-arm64.dmg");
 const checksumFile = join(outputDir, "SHA256SUMS");
 
 if (process.platform !== "darwin") {
   throw new Error("DMG packaging requires macOS");
 }
-if (!existsSync(archive)) {
-  throw new Error(`Packaged ZIP is missing: ${archive}`);
+if (!existsSync(payloadApp)) {
+  throw new Error(
+    `Packaged app payload is missing: ${payloadApp}. Run \`pnpm package:mac\` first.`,
+  );
 }
 
 function run(command, args, options = {}) {
@@ -54,32 +57,18 @@ async function sha256(path) {
   return hash.digest("hex");
 }
 
-function expectedArchiveDigest() {
-  if (!existsSync(checksumFile)) return null;
-  const archiveName = basename(archive);
-  for (const line of readFileSync(checksumFile, "utf8").split(/\r?\n/)) {
-    const match = /^([a-f0-9]{64})\s+\*?(.+)$/i.exec(line.trim());
-    if (match?.[2] === archiveName) return match[1].toLowerCase();
-  }
-  return null;
-}
-
-const expected = expectedArchiveDigest();
-if (expected !== null && (await sha256(archive)) !== expected) {
-  throw new Error("Packaged ZIP no longer matches SHA256SUMS");
-}
-
 const stagingRoot = mkdtempSync(join(tmpdir(), "coreagent-dmg-"));
 const volumeRoot = join(stagingRoot, "volume");
 const temporaryDmg = join(outputDir, `.CoreAgent-${process.pid}.tmp.dmg`);
 const volumeName = "CoreAgent Installer";
 for (const entry of readdirSync(outputDir)) {
+  if (entry === ".CoreAgent-mac-payload") continue;
   if (
     entry.startsWith("._") ||
     entry.startsWith(".CoreAgent-") ||
-    entry === basename(dmg) ||
     entry === ".DS_Store" ||
-    entry === "mac-arm64"
+    entry === "mac-arm64" ||
+    entry === "CoreAgent-mac-arm64.zip"
   ) {
     rmSync(join(outputDir, entry), { recursive: true, force: true });
   }
@@ -87,10 +76,7 @@ for (const entry of readdirSync(outputDir)) {
 
 try {
   mkdirSync(volumeRoot, { recursive: true });
-  run("ditto", ["-x", "-k", archive, volumeRoot]);
-  // ditto sequesters resource-fork metadata into __MACOSX while extracting;
-  // the attributes are already applied, so the leftover folder is junk that
-  // would otherwise show up inside the installer window.
+  run("ditto", [payloadApp, join(volumeRoot, "CoreAgent.app")]);
   rmSync(join(volumeRoot, "__MACOSX"), { recursive: true, force: true });
   rmSync(join(volumeRoot, ".DS_Store"), { force: true });
   // FinderInfo / quarantine / resource-fork detritus breaks the code-signature
@@ -214,10 +200,10 @@ try {
   rmSync(dmg, { force: true });
   renameSync(temporaryDmg, dmg);
 
-  const archiveDigest = await sha256(archive);
   const dmgDigest = await sha256(dmg);
-  // Keep checksum lines for other platforms (e.g. the Windows installer).
-  const macNames = new Set([basename(archive), basename(dmg)]);
+  // Keep checksum lines for other platforms (e.g. the Windows installer) and
+  // drop stale Mac ZIP/DMG entries from earlier builds.
+  const macNames = new Set([basename(dmg), "CoreAgent-mac-arm64.zip"]);
   const otherLines = existsSync(checksumFile)
     ? readFileSync(checksumFile, "utf8")
         .split(/\r?\n/)
@@ -230,12 +216,12 @@ try {
   writeFileSync(
     checksumFile,
     [
-      `${archiveDigest}  ${basename(archive)}`,
       `${dmgDigest}  ${basename(dmg)}`,
       ...otherLines,
       "",
     ].join("\n"),
   );
+  rmSync(payloadDir, { recursive: true, force: true });
   console.log(dmg);
   console.log(checksumFile);
 } finally {

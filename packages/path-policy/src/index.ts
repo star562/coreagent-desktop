@@ -113,6 +113,14 @@ export function listInheritedDshEnvironmentKeys(env: NodeJS.ProcessEnv = process
     .sort();
 }
 
+function nodeOptionsWithIpv4First(current: string | undefined): string {
+  const value = current?.trim() ?? "";
+  if (/(^|\s)--dns-result-order=/.test(value)) return value;
+  return value === ""
+    ? "--dns-result-order=ipv4first"
+    : `${value} --dns-result-order=ipv4first`;
+}
+
 export function createIsolatedRuntimeEnvironment(
   paths: CoreAgentPaths,
   baseEnv: NodeJS.ProcessEnv = process.env,
@@ -122,9 +130,15 @@ export function createIsolatedRuntimeEnvironment(
       ([key]) => !key.startsWith("DSH_") && !CREDENTIAL_ENV_PATTERN.test(key),
     ),
   );
-
+  const inheritedNodeOptions =
+    typeof scrubbed.NODE_OPTIONS === "string"
+      ? scrubbed.NODE_OPTIONS
+      : undefined;
   return {
     ...scrubbed,
+    // Prefer IPv4 for the runtime and its pnpm/npm children. Networks with a
+    // broken IPv6 route otherwise stall every registry request until timeout.
+    NODE_OPTIONS: nodeOptionsWithIpv4First(inheritedNodeOptions),
     DSH_HOME: paths.root,
     DSH_PERMISSION_MODE: "workspace-write",
     DSH_TELEMETRY_DISABLED: "1",
@@ -139,7 +153,7 @@ export function createIsolatedRuntimeEnvironment(
     PNPM_HOME: join(paths.root, "pnpm-home"),
     npm_config_store_dir: join(paths.root, "pnpm-home", "store", "v3"),
     npm_config_cache_dir: join(paths.root, "pnpm-home", "cache"),
-    npm_config_registry: "https://registry.npmjs.org",
+    npm_config_registry: "https://registry.npmmirror.com",
     npm_config_prefer_offline: "true",
     npm_config_confirm_modules_purge: "false",
     COREPACK_ENABLE_DOWNLOAD_PROMPT: "0",

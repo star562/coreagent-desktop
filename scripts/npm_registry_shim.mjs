@@ -1,9 +1,14 @@
 #!/usr/bin/env node
 
 import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { setDefaultResultOrder } from "node:dns";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+
+// Many networks resolve registries to unreachable IPv6 addresses; Node's
+// fetch then stalls until ETIMEDOUT even though IPv4 works immediately.
+setDefaultResultOrder("ipv4first");
 
 const NPM_COMPAT_VERSION = "11.19.1";
 const DEFAULT_TIMEOUT_MS = 20_000;
@@ -11,6 +16,7 @@ const DEFAULT_REGISTRY = "https://registry.npmjs.org";
 const VIEW_FIELDS = new Set([
   "name",
   "version",
+  "description",
   "versions",
   "time",
   "dist-tags",
@@ -83,7 +89,10 @@ function requestTimeout(env) {
 
 function authenticationHeaders(registry, env) {
   const headers = {
-    accept: "application/vnd.npm.install-v1+json, application/json",
+    // Abbreviated install-v1 metadata drops custom manifest fields such as
+    // `dsh.bundle`, which makes the plugin manager reject every plugin with
+    // "declares no dsh.bundle". Always ask for the full manifest/packument.
+    accept: "application/json",
     "user-agent": `coreagent-npm-compat/${NPM_COMPAT_VERSION}`,
   };
   const token =
@@ -100,6 +109,14 @@ function selectVersions(packument) {
   const versions = packument?.versions;
   if (versions === null || typeof versions !== "object") return [];
   return Object.keys(versions);
+}
+
+function answerFromManifest(manifest, fields) {
+  const answer = {};
+  for (const field of fields) {
+    if (Object.hasOwn(manifest, field)) answer[field] = manifest[field];
+  }
+  return answer;
 }
 
 function answerForView(packument, spec, fields) {
@@ -137,12 +154,59 @@ function answerForView(packument, spec, fields) {
     }
     return answer;
   }
-  const source = manifest ?? packument;
-  const answer = {};
-  for (const field of fields) {
-    if (Object.hasOwn(source, field)) answer[field] = source[field];
+  return answerFromManifest(manifest ?? packument, fields);
+}
+
+function errorCodeOf(error) {
+  const seen = new Set();
+  let current = error;
+  while (
+    current !== null &&
+    typeof current === "object" &&
+    !seen.has(current)
+  ) {
+    seen.add(current);
+    if (typeof current.code === "string" && current.code !== "") {
+      return current.code;
+    }
+    current = current.cause;
   }
-  return answer;
+  return null;
+}
+
+function networkErrorCode(error) {
+  if (error instanceof Error && error.name === "TimeoutError") return "ETIMEDOUT";
+  const code = errorCodeOf(error);
+  if (
+    code === "UND_ERR_CONNECT_TIMEOUT" ||
+    code === "UND_ERR_HEADERS_TIMEOUT" ||
+    code === "UND_ERR_BODY_TIMEOUT"
+  ) {
+    return "ETIMEDOUT";
+  }
+  if (code === "UND_ERR_SOCKET") return "ECONNRESET";
+  // Any thrown fetch is a transport failure, even when undici hides the
+  // underlying cause. DSH treats FETCH_ERROR as a network failure and can
+  // fall back to the next configured registry (for example npmmirror).
+  return code ?? "FETCH_ERROR";
+}
+
+function errorDetail(error) {
+  const parts = [];
+  const seen = new Set();
+  let current = error;
+  while (
+    current !== null &&
+    typeof current === "object" &&
+    !seen.has(current)
+  ) {
+    seen.add(current);
+    if (typeof current.message === "string" && current.message !== "") {
+      parts.push(current.message);
+    }
+    current = current.cause;
+  }
+  return parts.length > 0 ? parts.join(": ") : String(error);
 }
 
 export async function viewRegistryPackage({
@@ -154,6 +218,9 @@ export async function viewRegistryPackage({
   timeoutMs,
 }) {
   const parsed = parseSpec(spec);
+  // Always read the full packument. Exact-version endpoints are not reliably
+  // reachable through every mirror/proxy, while the packument path is what
+  // the previous bundled npm compatibility command already used successfully.
   const url = packageMetadataUrl(registry, parsed.name);
   const signal = AbortSignal.timeout(
     typeof timeoutMs === "number" && timeoutMs > 0
@@ -168,20 +235,33 @@ export async function viewRegistryPackage({
       signal,
     });
   } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    throw new Error(`request to ${url} failed: ${detail}`);
+    const code = networkErrorCode(error);
+    const detail = errorDetail(error);
+    throw Object.assign(new Error(`request to ${url} failed: ${detail}`), {
+      code,
+    });
   }
   if (response.status === 404) {
-    throw new Error(`404 Not Found - ${url}`);
+    throw Object.assign(new Error(`404 Not Found - ${url}`), { code: "E404" });
   }
   if (!response.ok) {
-    throw new Error(`registry returned HTTP ${response.status} for ${url}`);
+    const code =
+      response.status >= 500
+        ? `ERR_PNPM_FETCH_${response.status}`
+        : `E${response.status}`;
+    throw Object.assign(
+      new Error(`registry returned HTTP ${response.status} for ${url}`),
+      { code },
+    );
   }
   let packument;
   try {
     packument = await response.json();
   } catch {
-    throw new Error(`registry returned invalid JSON for ${url}`);
+    throw Object.assign(
+      new Error(`registry returned invalid JSON for ${url}`),
+      { code: "EVIEW" },
+    );
   }
   return answerForView(packument, parsed, fields);
 }
@@ -243,11 +323,15 @@ export async function runNpmCompat(argv, options = {}) {
     };
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
+    const code =
+      typeof error?.code === "string" && error.code !== ""
+        ? error.code
+        : "EVIEW";
     return {
       stdout: `${JSON.stringify({
-        error: { code: "EVIEW", summary: detail },
+        error: { code, summary: detail },
       })}\n`,
-      stderr: `npm error ${detail}\n`,
+      stderr: `npm error code ${code}\nnpm error ${detail}\n`,
       code: 1,
     };
   }

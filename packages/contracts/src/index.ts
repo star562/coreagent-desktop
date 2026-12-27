@@ -759,8 +759,8 @@ export interface ConfigureLocalModelRequest {
 export interface ConfigureLocalModelResult {
   provider: string;
   model: string;
-  contextWindow: number;
-  maxTokens: number;
+  contextWindow?: number;
+  maxTokens?: number;
   reasoning?: string;
   reasoningEfforts?: Record<string, string>;
 }

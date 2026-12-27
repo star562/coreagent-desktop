@@ -1658,19 +1658,41 @@ async function waitForModelSave(
   modelId: string,
   displayName: string,
 ) {
-  const savedNotice = page
-    .getByRole("status")
-    .filter({ hasText: /^已保存\s+/ })
-    .first();
-  try {
-    await savedNotice.waitFor({ state: "visible", timeout: 15_000 });
-  } catch (error) {
+  // 0.3.0 removed the "已保存" role=status toast from the model editor.
+  // The persisted Profile Patch is the source of truth: poll it while the
+  // editor applies the change, and keep UI diagnostics for failures.
+  const deadline = Date.now() + 20_000;
+  let settingsText = readPersistedSettings();
+  while (
+    Date.now() < deadline &&
+    (!settingsText.includes(modelId) || !settingsText.includes(displayName))
+  ) {
+    await page.waitForTimeout(300);
+    settingsText = readPersistedSettings();
+  }
+  if (!settingsText.includes(modelId) || !settingsText.includes(displayName)) {
+    await page
+      .screenshot({ path: screenshotPath("model-save-failure") })
+      .catch(() => undefined);
     const diagnostics = await page.evaluate(() => ({
       alerts: Array.from(document.querySelectorAll('[role="alert"]')).map(
         (element) => element.textContent?.trim() ?? "",
       ),
       statuses: Array.from(document.querySelectorAll('[role="status"]')).map(
         (element) => element.textContent?.trim() ?? "",
+      ),
+      inputs: Array.from(document.querySelectorAll("input,textarea")).map(
+        (element) => ({
+          label: element.getAttribute("aria-label")?.trim() ?? "",
+          placeholder: element.getAttribute("placeholder")?.trim() ?? "",
+          value: /key|密钥/i.test(
+            (element.getAttribute("aria-label") ?? "") +
+              (element.getAttribute("placeholder") ?? ""),
+          )
+            ? "(masked)"
+            : ((element as HTMLInputElement).value ?? "").slice(0, 60),
+          visible: (element as HTMLElement).offsetParent !== null,
+        }),
       ),
       buttons: Array.from(document.querySelectorAll("button")).map(
         (element) => ({
@@ -1683,18 +1705,9 @@ async function waitForModelSave(
       ),
     }));
     throw new Error(
-      `DSH model save did not complete: ${error instanceof Error ? error.message : String(error)}\n` +
+      `DSH model save did not persist within 20s\n` +
         `UI diagnostics: ${JSON.stringify(diagnostics)}\n` +
         `Persisted settings: ${readPersistedSettings()}`,
-    );
-  }
-
-  const savedText = (await savedNotice.textContent()) ?? "";
-  const settingsText = readPersistedSettings();
-  if (!settingsText.includes(modelId) || !settingsText.includes(displayName)) {
-    throw new Error(
-      `DSH model save was announced but persisted settings are stale: ${savedText}\n` +
-        settingsText,
     );
   }
   console.log(`[model-settings]\n${settingsText}`);
@@ -1730,7 +1743,10 @@ async function openCustomModelEditor(page: Page) {
   }
   await modelsHint.waitFor({ state: "visible", timeout: 10_000 });
 
-  const modelId = page.getByLabel("模型 ID 1");
+  const modelId = page
+    .getByLabel("模型 ID 1")
+    .filter({ visible: true })
+    .first();
   const findCustomized = () =>
     page.locator("summary").filter({ hasText: "自定义设置" }).first();
   const clickCustomized = async () => {
@@ -1747,7 +1763,7 @@ async function openCustomModelEditor(page: Page) {
       const addModel = page.getByRole("button", {
         name: "添加模型",
         exact: true,
-      });
+      }).filter({ visible: true }).first();
       if (await addModel.isVisible().catch(() => false)) {
         await clickTransient(addModel);
       }
@@ -1762,7 +1778,7 @@ async function openCustomModelEditor(page: Page) {
     const addModel = page.getByRole("button", {
       name: "添加模型",
       exact: true,
-    });
+    }).filter({ visible: true }).first();
     if (await addModel.isVisible().catch(() => false)) {
       await clickTransient(addModel);
     }
@@ -1809,6 +1825,8 @@ async function openCustomModelEditor(page: Page) {
     await customApi.click();
     await page
       .getByRole("button", { name: "添加模型", exact: true })
+      .filter({ visible: true })
+      .first()
       .click();
   }
 
@@ -1829,12 +1847,15 @@ async function fillEmptyModelRow(
   displayNameValue: string,
 ) {
   for (let index = 1; index <= 30; index += 1) {
-    const modelId = page.getByLabel(`模型 ID ${index}`, { exact: true });
+    const modelId = page
+      .getByLabel(`模型 ID ${index}`, { exact: true })
+      .filter({ visible: true })
+      .first();
     if (!(await modelId.isVisible().catch(() => false))) continue;
     if ((await modelId.inputValue()).trim() !== "") continue;
     const displayName = page.getByLabel(`显示名称 ${index}`, {
       exact: true,
-    });
+    }).filter({ visible: true }).first();
     await displayName.waitFor({ state: "visible", timeout: 5_000 });
     await modelId.fill(modelIdValue);
     await displayName.fill(displayNameValue);
@@ -1849,12 +1870,26 @@ async function findPersistedModelRow(
   displayNameValue: string,
 ) {
   for (let index = 1; index <= 30; index += 1) {
-    const modelId = page.getByLabel(`模型 ID ${index}`, { exact: true });
-    if (!(await modelId.isVisible().catch(() => false))) continue;
+    const modelId = page
+      .getByLabel(`模型 ID ${index}`, { exact: true })
+      .filter({ visible: true })
+      .first();
+    if (!(await modelId.isVisible().catch(() => false))) {
+      // 0.3.0 renders saved rows collapsed as "模型选项 N" toggles; expand
+      // the row before reading its inputs.
+      const rowToggle = page.getByRole("button", {
+        name: `模型选项 ${index}`,
+        exact: true,
+      }).filter({ visible: true }).first();
+      if (!(await rowToggle.isVisible().catch(() => false))) continue;
+      await clickTransient(rowToggle);
+      await page.waitForTimeout(200);
+      if (!(await modelId.isVisible().catch(() => false))) continue;
+    }
     if ((await modelId.inputValue()) !== modelIdValue) continue;
     const displayName = page.getByLabel(`显示名称 ${index}`, {
       exact: true,
-    });
+    }).filter({ visible: true }).first();
     return {
       id: await modelId.inputValue(),
       name: await displayName.inputValue(),
@@ -1882,7 +1917,7 @@ async function assertFreeModelsSettings(page: Page) {
     dsh?: { profile?: { bundles?: string[] } };
   };
   const freeModelPackage = "@ebony-vinyl/dsh-our-free-model";
-  if (profilePackage.dependencies?.[freeModelPackage] !== "2.9.2") {
+  if (profilePackage.dependencies?.[freeModelPackage] !== "3.1.5") {
     throw new Error(
       "Our Free Model is not installed by default in the managed Profile",
     );
@@ -1898,7 +1933,7 @@ async function assertFreeModelsSettings(page: Page) {
   ) as { name?: string; version?: string; dsh?: { bundle?: unknown } };
   if (
     freeModelManifest.name !== freeModelPackage ||
-    freeModelManifest.version !== "2.9.2" ||
+    freeModelManifest.version !== "3.1.5" ||
     freeModelManifest.dsh?.bundle === undefined
   ) {
     throw new Error("Default Our Free Model package manifest failed verification");
@@ -1911,6 +1946,21 @@ async function assertFreeModelsSettings(page: Page) {
     .getByText("Our Free Model", { exact: true })
     .first()
     .waitFor({ state: "visible", timeout: 30_000 });
+  // 0.3.0 renders the settings section shell before the bundle's own page
+  // finishes loading; give the native content a bounded chance to appear.
+  await page
+    .waitForFunction(
+      () => {
+        const root = document.querySelector(".ofm_root");
+        return (
+          root !== null &&
+          root.textContent !== null &&
+          !root.textContent.includes("正在加载")
+        );
+      },
+      { timeout: 30_000 },
+    )
+    .catch(() => undefined);
   const disclaimer = page.getByRole("button", {
     name: "我已阅读并了解",
     exact: true,
@@ -1923,9 +1973,19 @@ async function assertFreeModelsSettings(page: Page) {
   await page.screenshot({ path: screenshotPath("free-models-native") });
   console.log(screenshotPath("free-models-native"));
 
-  const closeSettings = page.getByRole("button", { name: "关闭", exact: true });
-  if (await closeSettings.isVisible().catch(() => false)) {
-    await closeSettings.click();
+  // 0.3.0's settings dialog close control is icon-only; the labelled "关闭"
+  // button now belongs to the inert dialog underneath. Escape closes the
+  // topmost settings dialog without touching the background board.
+  await page.keyboard.press("Escape");
+  const closed = await nativePage
+    .waitFor({ state: "hidden", timeout: 10_000 })
+    .then(() => true)
+    .catch(() => false);
+  if (!closed) {
+    const closeSettings = page.getByRole("button", { name: "关闭", exact: true });
+    if (await closeSettings.isVisible().catch(() => false)) {
+      await clickTransient(closeSettings);
+    }
   }
 }
 
@@ -1997,18 +2057,23 @@ try {
     }
   }
 
-  await openCustomModelEditor(page);
+  // Safe mode boots the official base+web bundles with an empty profile; the
+  // 0.3.0 model editor has no preconfigured provider to edit there. The
+  // managed-profile model persistence checks below run in normal mode only.
+  if (!captureSafeMode) {
+    await openCustomModelEditor(page);
 
-  await fillEmptyModelRow(page, "deepseek-chat", "DeepSeek Chat");
-  await page.waitForTimeout(300);
-  await page.screenshot({ path: screenshotPath("models") });
-  console.log(screenshotPath("models"));
+    await fillEmptyModelRow(page, "deepseek-chat", "DeepSeek Chat");
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: screenshotPath("models") });
+    console.log(screenshotPath("models"));
 
-  const closeModelSettings = page.getByRole("button", { name: "关闭", exact: true });
-  if (await closeModelSettings.isVisible().catch(() => false)) {
-    await closeModelSettings.click();
+    const closeModelSettings = page.getByRole("button", { name: "关闭", exact: true });
+    if (await closeModelSettings.isVisible().catch(() => false)) {
+      await closeModelSettings.click();
+    }
+    await page.waitForTimeout(300);
   }
-  await page.waitForTimeout(300);
 
   await electronApp.evaluate(({ BrowserWindow }) => {
     BrowserWindow.getAllWindows()[0]?.setSize(1080, 720);
@@ -2048,10 +2113,48 @@ try {
     console.log(screenshotPath("armory-1080"));
   }
 
-  const persistedModelId = "coreagent-ui-verification";
+  const persistedModelId = `coreagent-ui-${Date.now()}`;
   const persistedDisplayName = `CoreAgent UI ${Date.now()}`;
+  if (!captureSafeMode) {
   await openCustomModelEditor(page);
   await fillEmptyModelRow(page, persistedModelId, persistedDisplayName);
+  // 0.3.0 validates credentials before applying a provider edit. Use an
+  // obvious dummy value in the disposable capture profile; it never ships.
+  const apiKeyInput = page.getByLabel(/^(API key|API 密钥)$/).first();
+  if (await apiKeyInput.isVisible().catch(() => false)) {
+    const currentKey = await apiKeyInput.inputValue().catch(() => "");
+    if (currentKey.trim() === "") {
+      await apiKeyInput.fill("sk-coreagent-ui-verification-dummy");
+    }
+    console.log("[model-save] API key input filled");
+  } else {
+    console.log("[model-save] API key input not visible");
+  }
+  // 0.3.0 blocks the whole provider save while any model row is empty
+  // (red required-field border). The editor stabilization loop may have
+  // added more than one blank row; drop every blank row except the filled one.
+  for (let pass = 0; pass < 10; pass += 1) {
+    let removed = false;
+    for (let index = 1; index <= 30; index += 1) {
+      const rowId = page
+        .getByLabel(`模型 ID ${index}`, { exact: true })
+        .filter({ visible: true })
+        .first();
+      if (!(await rowId.isVisible().catch(() => false))) continue;
+      if ((await rowId.inputValue().catch(() => "")).trim() !== "") continue;
+      const removeRow = page.getByRole("button", {
+        name: `删除模型 ${index}`,
+        exact: true,
+      }).filter({ visible: true }).first();
+      if (await removeRow.isVisible().catch(() => false)) {
+        await clickTransient(removeRow);
+        removed = true;
+        break;
+      }
+    }
+    if (!removed) break;
+    await page.waitForTimeout(200);
+  }
   const saveModel = page.getByRole("button", { name: "保存", exact: true });
   await saveModel.waitFor({ state: "visible", timeout: 10_000 });
   const saveDeadline = Date.now() + 10_000;
@@ -2066,9 +2169,18 @@ try {
   }
   await saveModel.click();
   await waitForModelSave(page, persistedModelId, persistedDisplayName);
-  const closeSettings = page.getByRole("button", { name: "关闭", exact: true });
-  if (await closeSettings.isVisible().catch(() => false)) {
-    await closeSettings.click();
+  await page.keyboard.press("Escape");
+  const settingsGone = await page
+    .getByRole("button", { name: "通用设置", exact: true })
+    .waitFor({ state: "hidden", timeout: 10_000 })
+    .then(() => true)
+    .catch(() => false);
+  if (!settingsGone) {
+    const closeSettings = page.getByRole("button", { name: "关闭", exact: true });
+    if (await closeSettings.isVisible().catch(() => false)) {
+      await clickTransient(closeSettings);
+    }
+  }
   }
 
   shutdownExpected = true;
@@ -2084,26 +2196,28 @@ try {
     await assertNoModelReminder(relaunchedPage);
   }
   await assertComposerUsable(relaunchedPage, "relaunch");
-  await openCustomModelEditor(relaunchedPage);
+  if (!captureSafeMode) {
+    await openCustomModelEditor(relaunchedPage);
 
-  const persisted = await findPersistedModelRow(
-    relaunchedPage,
-    persistedModelId,
-    persistedDisplayName,
-  );
-  if (
-    persisted?.id !== persistedModelId ||
-    persisted?.name !== persistedDisplayName
-  ) {
-    throw new Error(
-      `DSH model settings did not persist: ${JSON.stringify(persisted)}\n` +
-        readPersistedSettings(),
+    const persisted = await findPersistedModelRow(
+      relaunchedPage,
+      persistedModelId,
+      persistedDisplayName,
     );
+    if (
+      persisted?.id !== persistedModelId ||
+      persisted?.name !== persistedDisplayName
+    ) {
+      throw new Error(
+        `DSH model settings did not persist: ${JSON.stringify(persisted)}\n` +
+          readPersistedSettings(),
+      );
+    }
+    await relaunchedPage.screenshot({
+      path: screenshotPath("models-persisted"),
+    });
+    console.log(screenshotPath("models-persisted"));
   }
-  await relaunchedPage.screenshot({
-    path: screenshotPath("models-persisted"),
-  });
-  console.log(screenshotPath("models-persisted"));
 } finally {
   shutdownExpected = true;
   await electronApp.close().catch(() => undefined);
