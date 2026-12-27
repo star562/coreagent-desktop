@@ -34,9 +34,51 @@ describe("windows package staging", () => {
       const cmd = readFileSync(join(root, "bin", `${command}.cmd`), "utf8");
       expect(cmd).toContain("%~dp0..\\..\\node\\bin\\node.exe");
       expect(cmd).toContain(`%~dp0${command}.cjs`);
+      expect(cmd).toContain("CORECONA_HOME");
+      expect(cmd).toContain("npm_config_store_dir");
       expect(cmd).toContain("\r\n");
+      expect(
+        cmd.endsWith(
+          `"%NODE%" "%~dp0${command}.cjs" %*\r\nEXIT /B %ERRORLEVEL%\r\n`,
+        ),
+      ).toBe(true);
+      const lines = cmd.split("\r\n");
+      const blockStart = lines.indexOf("IF DEFINED CORECONA_HOME (");
+      const blockEnd = lines.indexOf(")", blockStart + 1);
+      expect(blockStart).toBeGreaterThan(-1);
+      expect(blockEnd).toBeGreaterThan(blockStart);
+      const conditionalAssignments = lines
+        .map((line, index) => ({ line, index }))
+        .filter(({ line }) => /^\s*SET "(?:npm_config_|COREPACK_)/iu.test(line));
+      expect(conditionalAssignments.length).toBeGreaterThan(0);
+      for (const assignment of conditionalAssignments) {
+        expect(assignment.index).toBeGreaterThan(blockStart);
+        expect(assignment.index).toBeLessThan(blockEnd);
+      }
       expect(existsSync(join(root, "bin", command))).toBe(false);
     }
+  });
+
+  it("ships only npm.cmd for Windows and points it at the ESM shim", () => {
+    const packager = readFileSync(
+      join(appRoot, "scripts", "package_desktop.mjs"),
+      "utf8",
+    );
+    const expectedShim =
+      '@ECHO OFF\\r\\n"%~dp0node.exe" "%~dp0npm.mjs" %*\\r\\n';
+    expect(packager).toContain(expectedShim);
+    expect(packager).toContain("`${npmCommand}.cmd`");
+    const branchStart = packager.indexOf(
+      'if (targetPlatform === "win32") {',
+      packager.indexOf("const npmCommand"),
+    );
+    const branchEnd = packager.indexOf("} else {", branchStart);
+    expect(branchStart).toBeGreaterThan(-1);
+    expect(branchEnd).toBeGreaterThan(branchStart);
+    const windowsBranch = packager.slice(branchStart, branchEnd);
+    expect(windowsBranch).toContain("`${npmCommand}.cmd`");
+    expect(windowsBranch).not.toContain("spawnSync(");
+    expect(windowsBranch).not.toContain("writeFileSync(npmCommand");
   });
 
   it("keeps posix aliases as executable copies for the mac target", () => {

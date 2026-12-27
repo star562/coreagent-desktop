@@ -12,6 +12,16 @@ describe("packaged npm compatibility command", () => {
     expect(result.stdout.trim()).toBe("11.19.1");
   });
 
+  it("explains how to configure a real npm instead of claiming install is supported", async () => {
+    const result = await runNpmCompat(["install"]);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("未检测到本机 npm");
+    expect(result.stderr).toContain("安装 Node.js");
+    expect(result.stderr).toContain("PATH");
+    expect(result.stderr).toContain("which npm");
+    expect(result.stderr).toContain("where npm");
+  });
+
   it("works from a path containing spaces without a host PATH", () => {
     const directory = mkdtempSync(join(tmpdir(), "coreagent npm compat "));
     const script = join(directory, "npm.mjs");

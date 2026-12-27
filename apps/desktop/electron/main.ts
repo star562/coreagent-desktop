@@ -31,6 +31,10 @@ import {
 import { DesktopController } from "./controller.js";
 import { ExitCoordinator } from "./exit-coordinator.js";
 import { bundleInstallErrorCode } from "./profile-installer.js";
+import {
+  recoverDesktopShellPath,
+  setEnvironmentPath,
+} from "./shell-environment.js";
 import { WINDOWS_TITLEBAR_HEIGHT } from "./titlebar.cjs";
 import { startupTrace, traceAsync } from "./startup-trace.js";
 
@@ -64,6 +68,7 @@ let harnessLaunchIntent: HarnessLaunchIntent = {
 };
 let safeModeActive = requestedSafeMode;
 let safeModeNoticeShown = false;
+let shellPathReady: Promise<void> | null = null;
 let exitCoordinator: ExitCoordinator;
 
 const allowedHarnessPanels = new Set([
@@ -131,6 +136,38 @@ function createExitCoordinator(): ExitCoordinator {
 }
 
 exitCoordinator = createExitCoordinator();
+
+function ensureDesktopShellPath(): Promise<void> {
+  const unpackedRoot = appRoot.endsWith(".asar")
+    ? `${appRoot}.unpacked`
+    : appRoot;
+  shellPathReady ??= recoverDesktopShellPath({
+    environment: process.env,
+    isPackaged: app.isPackaged,
+    excludedNpmDirectories: [
+      join(unpackedRoot, "vendor", "node", "bin"),
+    ],
+  })
+    .then((resolution) => {
+      if (resolution.source === "login-shell" && resolution.path !== undefined) {
+        setEnvironmentPath(process.env, resolution.path);
+        console.error(
+          `[startup:shell-path] 已从 ${resolution.shell ?? "login shell"} 恢复本机 PATH`,
+        );
+      } else if (
+        resolution.source === "windows-node" &&
+        resolution.path !== undefined
+      ) {
+        setEnvironmentPath(process.env, resolution.path);
+        console.error("[startup:shell-path] 已补齐 Windows Node.js PATH");
+      }
+    })
+    .catch((error: unknown) => {
+      const detail = error instanceof Error ? error.message : String(error);
+      console.error(`[startup:shell-path] 本机 PATH 识别失败：${detail}`);
+    });
+  return shellPathReady;
+}
 
 function isTrustedSender(event: IpcMainInvokeEvent): boolean {
   if (window === null || event.sender !== window.webContents) {
@@ -668,6 +705,7 @@ async function createWindow(): Promise<void> {
   if (window !== null || creatingWindow) return;
   creatingWindow = true;
   startupTrace("window:create:begin");
+  const shellPath = ensureDesktopShellPath();
   try {
     window = new BrowserWindow({
       width: 1440,
@@ -817,6 +855,7 @@ async function createWindow(): Promise<void> {
       query: { safe: safeModeActive ? "1" : "0" },
     });
     startupTrace("boot-page:loaded");
+    await shellPath;
 
     try {
       controller = new DesktopController(appRoot, {

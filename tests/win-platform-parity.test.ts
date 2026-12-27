@@ -1,10 +1,19 @@
-import { mkdtempSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
-import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { buildAgentLaunch } from "../packages/agent-session/src/index.js";
 import { resolveCoreAgentPaths } from "../packages/path-policy/src/index.js";
+import {
+  buildRuntimeLaunch,
+  CORE_AGENT_PROFILE_NAME,
+} from "../packages/runtime-supervisor/src/index.js";
 
 const appRoot = join(import.meta.dirname, "..");
 const read = (...parts: string[]) =>
@@ -36,23 +45,68 @@ describe("windows platform parity", () => {
     expect(installer).toContain("chmodSync(realTarget, 0o666)");
   });
 
-  it("prepends vendored tool directories to the ACP agent PATH", () => {
+  it("uses the Windows bundled pnpm and Node fallback order for both launch paths", () => {
     const root = mkdtempSync(join(tmpdir(), "coreagent-win-parity-"));
-    const paths = resolveCoreAgentPaths({
-      env: { CORECONA_HOME: join(root, "CoreAgent-Dev") },
-      userHome: root,
-    });
-    const launch = buildAgentLaunch({
-      appRoot,
-      paths,
-      workspace: paths.workspace,
-    });
-    const pathKey =
-      Object.keys(launch.env).find((key) => key.toLowerCase() === "path") ??
-      "PATH";
-    const entries = String(launch.env[pathKey]).split(delimiter);
-    expect(entries[0]).toBe(dirname(launch.binary));
-    expect(entries[1]).toBe(join(appRoot, "vendor", "pnpm", "bin"));
+    const keys = [
+      "CORECONA_NODE_BINARY",
+      "Path",
+      "PATH",
+      "path",
+    ] as const;
+    const original = Object.fromEntries(
+      keys.map((key) => [key, process.env[key]]),
+    ) as Record<(typeof keys)[number], string | undefined>;
+    try {
+      const nodeDirectory = join(root, "portable-node");
+      const nodeBinary = join(nodeDirectory, "node.exe");
+      mkdirSync(nodeDirectory, { recursive: true });
+      writeFileSync(nodeBinary, "");
+      process.env.CORECONA_NODE_BINARY = nodeBinary;
+      process.env.Path = "C:\\Windows;C:\\Tools";
+      delete process.env.PATH;
+      delete process.env.path;
+
+      const paths = resolveCoreAgentPaths({
+        env: { CORECONA_HOME: join(root, "CoreAgent-Dev") },
+        userHome: root,
+      });
+      const options = {
+        appRoot,
+        paths,
+        workspace: paths.workspace,
+      };
+      const agentLaunch = buildAgentLaunch(options, "win32");
+      const runtimeLaunch = buildRuntimeLaunch(
+        options,
+        0,
+        CORE_AGENT_PROFILE_NAME,
+        "win32",
+      );
+
+      for (const launch of [agentLaunch, runtimeLaunch]) {
+        expect(launch.binary).toBe(nodeBinary);
+        const pathKey =
+          Object.keys(launch.env).find((key) => key.toLowerCase() === "path") ??
+          "PATH";
+        const entries = String(launch.env[pathKey]).split(";");
+        expect(entries).toEqual([
+          join(appRoot, "vendor", "pnpm", "bin"),
+          "C:\\Windows",
+          "C:\\Tools",
+          dirname(nodeBinary),
+        ]);
+      }
+    } finally {
+      for (const key of keys) {
+        const value = original[key];
+        if (value === undefined) {
+          delete process.env[key];
+        } else {
+          process.env[key] = value;
+        }
+      }
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("launches packaged CLI checks with node.exe on Windows hosts", () => {

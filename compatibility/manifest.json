@@ -19,9 +19,9 @@
   "extensionBundle": {
     "name": "@coreagent/runtime-bundle",
     "files": {
-      "package.json": "4c22705f6ec78aa5c5d5ad6140ddbe7d547b3ac4962823c77ec5ba100b40af41",
+      "package.json": "751ddb99dc2b0f77f3536e00e81623a5a4861268f92217984e34b1e209a5b2a2",
       "cordis.patch.yml": "abe069490ae97631a9f7490e5f82df847e02b1cfae32ac6eb0c44b99d2992a81",
-      "dist/index.js": "7847d69c1465334a37ead0c3d64874ebfe1f853668e1220e15c3bcd0ea70fd97",
+      "dist/index.js": "d2e211f00c90c1cfb1755b508853f62a1e5ef2b1e7712a313c5ed52f3a3cedaa",
       "dist/client.js": "b642496f98e4b661914da630f31caff855c11e97e9bfc573515b89d3104c783c"
     }
   },

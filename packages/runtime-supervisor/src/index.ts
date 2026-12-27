@@ -24,7 +24,7 @@ import {
 import type { BigIntStats } from "node:fs";
 import { createRequire } from "node:module";
 import { createConnection } from "node:net";
-import { basename, delimiter, dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import type { Readable } from "node:stream";
 import {
   Document,
@@ -33,7 +33,11 @@ import {
   parseDocument,
   type YAMLMap,
 } from "yaml";
-import { createIsolatedRuntimeEnvironment, type CoreAgentPaths } from "@coreagent/path-policy";
+import {
+  buildRuntimeChildSearchPath,
+  createIsolatedRuntimeEnvironment,
+  type CoreAgentPaths,
+} from "@coreagent/path-policy";
 import type {
   RuntimeCompatibility,
   RuntimeState,
@@ -1039,12 +1043,15 @@ export function resolveLocalDshEntry(anchor = process.cwd()): string {
   return join(dirname(packageJson), "lib", "bin.js");
 }
 
-export function resolveLocalNodeBinary(anchor = process.cwd()): string {
+export function resolveLocalNodeBinary(
+  anchor = process.cwd(),
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const executable = platform === "win32" ? "node.exe" : "node";
   const candidates = [
     process.env.CORECONA_NODE_BINARY,
-    join(anchor, "vendor", "node", "bin", "node"),
-    join(anchor, "vendor", "node", "bin", "node.exe"),
-    join(anchor, "vendor", "node", "node.exe"),
+    join(anchor, "vendor", "node", "bin", executable),
+    join(anchor, "vendor", "node", executable),
   ].filter((value): value is string => Boolean(value));
   for (const binary of candidates) {
     if (existsSync(binary)) return resolve(binary);
@@ -1207,14 +1214,20 @@ export function resolveElectronNodeBinary(
  * (Electron 44 ships Node 24). Dev and non-asar builds keep vendor/node so the
  * existing launch contract is unchanged.
  */
-export function resolveRuntimeNode(appRoot: string): {
+export function resolveRuntimeNode(
+  appRoot: string,
+  platform: NodeJS.Platform = process.platform,
+): {
   binary: string;
   runAsNode: boolean;
 } {
   if (isAsarAppRoot(appRoot) && process.versions.electron !== undefined) {
-    return { binary: resolveElectronNodeBinary(), runAsNode: true };
+    return { binary: resolveElectronNodeBinary(process.execPath, platform), runAsNode: true };
   }
-  return { binary: resolveLocalNodeBinary(appRoot), runAsNode: false };
+  return {
+    binary: resolveLocalNodeBinary(appRoot, platform),
+    runAsNode: false,
+  };
 }
 
 export function prepareCoreAgentSettings(
@@ -1469,9 +1482,10 @@ export function buildRuntimeLaunch(
   options: RuntimeSupervisorOptions,
   port = 0,
   profileName = PROFILE_NAME,
+  platform: NodeJS.Platform = process.platform,
 ): LaunchCommand {
   const binaryPath = resolveLocalDshEntry(options.appRoot);
-  const runtimeNode = resolveRuntimeNode(options.appRoot);
+  const runtimeNode = resolveRuntimeNode(options.appRoot, platform);
   const nodeBinary = runtimeNode.binary;
   const env = createIsolatedRuntimeEnvironment(options.paths);
   if (runtimeNode.runAsNode) {
@@ -1480,22 +1494,18 @@ export function buildRuntimeLaunch(
   }
   const pathKey =
     Object.keys(env).find((key) => key.toLowerCase() === "path") ?? "PATH";
-  // Shell-launched tools (the pnpm wrapper's `env node` shebang, npm shim)
+  // Shell-launched tools (the bundled pnpm wrapper and npm fallback shim)
   // cannot enter app.asar; point PATH at the physical unpacked vendor tree.
   const vendorRoot = unpackedAppRoot(options.appRoot);
-  const runtimeToolPaths = [
-    dirname(nodeBinary),
-    ...(runtimeNode.runAsNode
-      ? [join(vendorRoot, "vendor", "node", "bin")]
-      : []),
-    join(vendorRoot, "vendor", "pnpm", "bin"),
-  ];
-  env[pathKey] = [
-    ...runtimeToolPaths,
-    env[pathKey],
-  ]
-    .filter((value): value is string => typeof value === "string" && value !== "")
-    .join(delimiter);
+  const bundledNodeBin = runtimeNode.runAsNode
+    ? join(vendorRoot, "vendor", "node", "bin")
+    : dirname(nodeBinary);
+  env[pathKey] = buildRuntimeChildSearchPath({
+    basePath: env[pathKey],
+    pnpmBin: join(vendorRoot, "vendor", "pnpm", "bin"),
+    bundledNodeBin,
+    platform,
+  });
   const args = [binaryPath, "--profile", profileName];
   if (
     options.paths.flavor === "production" &&
