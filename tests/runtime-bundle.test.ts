@@ -256,6 +256,167 @@ describe("CoreAgent runtime bundle", () => {
       rmSync(home, { recursive: true, force: true });
     }
   });
+
+  it("re-registers connectors on Windows atomic temp-file watch events", async () => {
+    const home = mkdtempSync(join(tmpdir(), "coreagent-connector-winwatch-"));
+    const registrations: string[] = [];
+    const authorizations: string[] = [];
+    let listener:
+      | ((event: string, filename: string | null) => void)
+      | undefined;
+    const ctx = {
+      logger: () => undefined,
+      mcpManager: {
+        register(name: string) {
+          registrations.push(name);
+          return () => undefined;
+        },
+        startAuthorization(name: string) {
+          authorizations.push(name);
+          return Promise.resolve({
+            id: "auth-1",
+            phase: "authorizing",
+            authorizationUrl: "https://example.com/oauth",
+          });
+        },
+        list: () => [],
+      },
+      effect(callback: () => () => void) {
+        return callback();
+      },
+    };
+
+    try {
+      const coreagentDir = join(home, "coreagent");
+      mkdirSync(coreagentDir, { recursive: true });
+      writeFileSync(
+        join(coreagentDir, "connectors.json"),
+        JSON.stringify({ connectors: [] }),
+      );
+      const stop = restoreConnectors(
+        ctx as never,
+        home,
+        new Map(),
+        (_directory, _options, callback) => {
+          listener = callback;
+          return {
+            on() {
+              return undefined;
+            },
+            close() {
+              return undefined;
+            },
+          };
+        },
+      );
+      try {
+        // Windows may emit the temp filename created by the Host's atomic
+        // write instead of connectors.json itself.
+        writeFileSync(
+          join(coreagentDir, "connectors.json.tmp-123"),
+          JSON.stringify({ connectors: [] }),
+        );
+        listener?.("rename", "connectors.json.tmp-123");
+        await new Promise((resolve) => setTimeout(resolve, 180));
+
+        writeFileSync(
+          join(coreagentDir, "connectors.json"),
+          JSON.stringify({
+            connectors: [
+              {
+                id: "oauth",
+                name: "OAuth",
+                serverName: "oauth-server",
+                transport: "streamable-http",
+                url: "https://example.com/mcp",
+                authMode: "oauth",
+                oauthCredentialKey: "mcp-client/oauth-server",
+                authorizeOnActivate: true,
+                enabled: true,
+              },
+            ],
+          }),
+        );
+        listener?.("rename", "connectors.json.tmp-123");
+        await new Promise((resolve) => setTimeout(resolve, 180));
+        expect(registrations).toContain("oauth-server");
+        expect(authorizations).toContain("oauth-server");
+      } finally {
+        stop();
+      }
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("discovers a connector change when the watcher misses every event", async () => {
+    const home = mkdtempSync(join(tmpdir(), "coreagent-connector-poll-"));
+    const registrations: string[] = [];
+    let listener:
+      | ((event: string, filename: string | null) => void)
+      | undefined;
+    const ctx = {
+      logger: () => undefined,
+      mcpManager: {
+        register(name: string) {
+          registrations.push(name);
+          return () => undefined;
+        },
+        list: () => [],
+      },
+      effect(callback: () => () => void) {
+        return callback();
+      },
+    };
+    try {
+      const coreagentDir = join(home, "coreagent");
+      mkdirSync(coreagentDir, { recursive: true });
+      writeFileSync(
+        join(coreagentDir, "connectors.json"),
+        JSON.stringify({ connectors: [] }),
+      );
+      const stop = restoreConnectors(
+        ctx as never,
+        home,
+        new Map(),
+        (_directory, _options, callback) => {
+          listener = callback;
+          return {
+            on() {
+              return undefined;
+            },
+            close() {
+              return undefined;
+            },
+          };
+        },
+      );
+      try {
+        expect(listener).toBeTypeOf("function");
+        writeFileSync(
+          join(coreagentDir, "connectors.json"),
+          JSON.stringify({
+            connectors: [
+              {
+                id: "polled",
+                name: "Polled",
+                serverName: "polled-server",
+                transport: "streamable-http",
+                url: "https://example.com/mcp",
+                enabled: true,
+              },
+            ],
+          }),
+        );
+        await new Promise((resolve) => setTimeout(resolve, 1_250));
+        expect(registrations).toContain("polled-server");
+      } finally {
+        stop();
+      }
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("CoreAgent expert readiness", () => {

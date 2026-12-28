@@ -9,6 +9,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   watch,
   writeFileSync,
 } from "node:fs";
@@ -609,7 +610,7 @@ function writeHeartbeat(path: string): void {
         bundle: "@coreagent/runtime-bundle",
         pid: process.pid,
         createdAt: new Date().toISOString(),
-        version: "0.0.3",
+        version: "0.0.4",
       },
       null,
       2,
@@ -1257,6 +1258,42 @@ export function restoreConnectors(
 
   registerAll();
   let pending: ReturnType<typeof setTimeout> | undefined;
+  let lastConnectorStamp = "";
+  try {
+    const stat = statSync(path);
+    lastConnectorStamp = `${stat.mtimeMs}:${stat.size}`;
+  } catch {
+    // The host creates connectors.json at first install.
+  }
+  const scheduleRegister = (): void => {
+    if (pending !== undefined) clearTimeout(pending);
+    pending = setTimeout(() => {
+      pending = undefined;
+      try {
+        const stat = statSync(path);
+        lastConnectorStamp = `${stat.mtimeMs}:${stat.size}`;
+        registerAll();
+      } catch (error) {
+        ctx.logger?.(error);
+      }
+    }, 120);
+  };
+  // Windows fs.watch may report the atomic temp filename instead of the
+  // final connectors.json and can miss rename events entirely. Keep a small
+  // polling fallback so connector installation still triggers OAuth without
+  // requiring a full Runtime restart.
+  const poll = setInterval(() => {
+    try {
+      const stat = statSync(path);
+      const stamp = `${stat.mtimeMs}:${stat.size}`;
+      if (stamp === lastConnectorStamp) return;
+      lastConnectorStamp = stamp;
+      scheduleRegister();
+    } catch {
+      // A transient missing file is normal while the Host replaces it.
+    }
+  }, 1_000);
+  poll.unref?.();
   // macOS directory watchers survive the atomic rename used by the Host's
   // write-temp-then-rename save. Watching the file alone can miss the first
   // install when its parent directory changes identity.
@@ -1265,20 +1302,19 @@ export function restoreConnectors(
       join(home, "coreagent"),
       { persistent: false },
       (_event, filename) => {
-        if (filename !== null && filename !== "connectors.json") return;
-        if (pending !== undefined) clearTimeout(pending);
-        pending = setTimeout(() => {
-          pending = undefined;
-          try {
-            registerAll();
-          } catch (error) {
-            ctx.logger?.(error);
-          }
-        }, 120);
+        if (
+          filename !== null &&
+          filename !== "connectors.json" &&
+          !filename.startsWith("connectors.json")
+        ) {
+          return;
+        }
+        scheduleRegister();
       },
     );
     watcher.on("error", (error) => ctx.logger?.(error));
     return () => {
+      clearInterval(poll);
       try {
         watcher.close();
       } catch (error) {
@@ -1298,6 +1334,7 @@ export function restoreConnectors(
   } catch (error) {
     ctx.logger?.(error);
     return () => {
+      clearInterval(poll);
       for (const dispose of disposers.values()) dispose();
       disposers.clear();
       installed.clear();

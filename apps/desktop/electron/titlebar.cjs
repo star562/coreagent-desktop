@@ -85,7 +85,7 @@ function windowsTitlebarCss() {
     ${dragSurfaceCss()}
     #${DRAG_REGION_ID} {
       position: fixed;
-      z-index: 10;
+      z-index: 0;
       top: 0;
       left: 0;
       right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - 140px)));
@@ -94,6 +94,10 @@ function windowsTitlebarCss() {
       pointer-events: none;
       user-select: none;
       -webkit-app-region: drag;
+    }
+    [data-windows-titlebar] [data-sidebar-toggle],
+    [data-windows-titlebar] [data-sidebar-opener] {
+      -webkit-app-region: no-drag !important;
     }
     ${captionNoDragCss()}
     html[${MODAL_OPEN_ATTRIBUTE}] #${DRAG_REGION_ID} {
@@ -252,7 +256,13 @@ function installWindowsTitlebar(document, bridge) {
       const dragRegion = document.createElement("div");
       dragRegion.id = DRAG_REGION_ID;
       dragRegion.setAttribute("aria-hidden", "true");
-      document.body.appendChild(dragRegion);
+      // Chromium merges -webkit-app-region regions in layout order, not by
+      // z-index. Appending this fixed drag layer at the end of <body> would
+      // re-paint the drag rect over earlier no-drag controls (the Windows
+      // sidebar collapse button sits at the same top-left spot) and swallow
+      // their clicks. Prepending keeps it behind the app tree so the buttons
+      // inside the sidebar can punch their own no-drag holes.
+      document.body.insertBefore(dragRegion, document.body.firstChild);
     }
     trackModals(document);
     installScrollRefreshOnce(document);

@@ -38,6 +38,11 @@ describe("window titlebar markers", () => {
     expect(css).toContain("env(titlebar-area-width");
     expect(css).toContain(`height: ${WINDOWS_TITLEBAR_HEIGHT}px`);
     expect(css).toContain("pointer-events: none");
+    // The drag strip must sit below app controls and let the Windows sidebar
+    // collapse/expand button opt out of native drag hit-testing.
+    expect(css).toContain("z-index: 0");
+    expect(css).toContain("[data-windows-titlebar] [data-sidebar-toggle]");
+    expect(css).toContain("-webkit-app-region: no-drag !important");
     // An open dialog releases the strip instead of trapping its buttons.
     expect(css).toContain("html[data-coreagent-modal-open]");
     expect(css).toContain("display: none !important");

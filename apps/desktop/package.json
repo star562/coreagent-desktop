@@ -1,6 +1,6 @@
 {
   "name": "@coreagent/desktop",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "productName": "CoreAgent",
   "description": "CoreAgent desktop workspace for local AI agents",
   "author": "CoreAgent",

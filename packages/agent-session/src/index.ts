@@ -633,7 +633,7 @@ export class AgentSessionManager extends EventEmitter {
           clientInfo: {
             name: "coreagent-desktop",
             title: "CoreAgent",
-            version: "0.0.3",
+            version: "0.0.4",
           },
         }),
         HANDSHAKE_TIMEOUT_MS,

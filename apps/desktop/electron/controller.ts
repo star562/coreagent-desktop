@@ -137,7 +137,7 @@ export class DesktopController {
     this.appVersion =
       typeof manifest.version === "string" && manifest.version !== ""
         ? manifest.version
-        : "0.0.3";
+        : "0.0.4";
     this.paths = resolveCoreAgentPaths({ flavor: options.flavor ?? "dev" });
     this.dshHomes = discoverDshHomes();
     assertIsolatedHome(this.paths.root, this.dshHomes);
@@ -302,6 +302,13 @@ export class DesktopController {
 
   async startRuntime(safeMode = false): Promise<ActionResult> {
     startupTrace("startRuntime:begin", { safeMode });
+    // Seed the bundled store before any first-launch bundle install. Doing
+    // this only after Runtime startup leaves the first pnpm install cold and
+    // makes Windows Defender/AV scanning turn a near-offline install into a
+    // multi-second (or multi-minute) registry round trip.
+    await traceAsync("seedBundledPnpmStore:startup", () =>
+      seedBundledPnpmStore(this.appRoot, this.paths.root),
+    );
     this.baseline = {
       before: traceSync("fingerprintHomes:before", () =>
         fingerprintHomes(this.dshHomes),
