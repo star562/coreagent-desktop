@@ -928,6 +928,60 @@ describe("runtime launcher", () => {
     expect(next).toMatch(/- id: ui-account-notifications\n  disabled: true/);
   });
 
+  it("removes duplicate mcp-client rows for connectors owned by the CoreAgent catalog", () => {
+    const root = mkdtempSync(join(tmpdir(), "coreagent-connector-dedupe-"));
+    const paths = resolveCoreAgentPaths({
+      env: { CORECONA_HOME: join(root, "CoreAgent-Dev") },
+      userHome: root,
+    });
+    const profile = prepareCoreAgentProfile({
+      appRoot,
+      paths,
+      workspace: paths.workspace,
+    });
+    const patchPath = join(profile, "cordis.patch.yml");
+    const coreAgentDir = join(paths.root, "coreagent");
+    mkdirSync(coreAgentDir, { recursive: true });
+    writeFileSync(
+      join(coreAgentDir, "connectors.json"),
+      JSON.stringify({
+        connectors: [
+          { id: "ima-mcp", serverName: "ima-mcp", transport: "streamable-http" },
+        ],
+      }),
+    );
+    writeFileSync(
+      patchPath,
+      [
+        "- insert:",
+        "    - id: mcp-ima-mcp",
+        '      name: "@deepseek-ai/dsh-mcp-client"',
+        "      config:",
+        "        serverName: ima-mcp",
+        "        transport: streamable-http",
+        "        url: https://ima.qq.com/mcp",
+        "- insert:",
+        "    - id: mcp-keep",
+        '      name: "@deepseek-ai/dsh-mcp-client"',
+        "      config:",
+        "        serverName: keep-me",
+        "        transport: streamable-http",
+        "        url: https://example.com/mcp",
+        "",
+      ].join("\n"),
+      { mode: 0o600 },
+    );
+
+    prepareCoreAgentProfile({
+      appRoot,
+      paths,
+      workspace: paths.workspace,
+    });
+    const next = readFileSync(patchPath, "utf8");
+    expect(next).not.toContain("serverName: ima-mcp");
+    expect(next).toContain("serverName: keep-me");
+  });
+
   it("migrates legacy local model fields unless disabled, preserving compaction and staying idempotent", () => {
     const root = mkdtempSync(join(tmpdir(), "coreagent-legacy-model-"));
     const paths = resolveCoreAgentPaths({

@@ -69,7 +69,7 @@ describe("OpenAI-compatible model discovery", () => {
         id: "data-model",
         name: "Data Model",
         contextWindow: 4096,
-        maxTokens: 8192,
+        maxTokens: 1024,
       },
     ]);
 
@@ -89,7 +89,7 @@ describe("OpenAI-compatible model discovery", () => {
         id: "array-model",
         name: "Array Model",
         contextWindow: 8192,
-        maxTokens: 8192,
+        maxTokens: 2048,
       },
     ]);
 
@@ -113,18 +113,18 @@ describe("OpenAI-compatible model discovery", () => {
         id: "map-key",
         name: "Map Model",
         contextWindow: 64_000,
-        maxTokens: 8192,
+        maxTokens: 8000,
       },
       {
         id: "nested-id",
         name: "Nested Model",
         contextWindow: 32_000,
-        maxTokens: 8192,
+        maxTokens: 4096,
       },
     ]);
   });
 
-  it("honors field priority, floors positive tokens, and ignores invalid metadata", () => {
+  it("honors field priority, keeps advertised output caps, and ignores invalid metadata", () => {
     expect(
       normalizeOpenAiModel({
         id: "priority",
@@ -141,7 +141,7 @@ describe("OpenAI-compatible model discovery", () => {
       id: "priority",
       name: "Primary",
       contextWindow: 1000,
-      maxTokens: 8192,
+      maxTokens: 500,
     });
 
     expect(
@@ -154,24 +154,24 @@ describe("OpenAI-compatible model discovery", () => {
         max_tokens: true,
         maximum_context_tokens: 8192.9,
       }),
-    ).toEqual({ id: "invalid-numbers", contextWindow: 8192, maxTokens: 8192 });
+    ).toEqual({ id: "invalid-numbers", contextWindow: 8192 });
 
     expect(
       normalizeOpenAiModel({
         id: "max-input-tokens",
         max_input_tokens: 16_384,
       }),
-    ).toEqual({ id: "max-input-tokens", contextWindow: 16_384, maxTokens: 8192 });
+    ).toEqual({ id: "max-input-tokens", contextWindow: 16_384 });
   });
 
-  it("keeps missing metadata undefined and never invents reasoning/input fields", () => {
+  it("records only the reasoning capability flag, never invents output caps or input fields", () => {
     const model = normalizeOpenAiModel({
       id: "plain",
       reasoning: { thinks: true, default: "high", efforts: ["low", "high"] },
       input_modalities: ["text", "image"],
     });
-    expect(model).toEqual({ id: "plain", maxTokens: 8192 });
-    expect(model && Object.keys(model)).toEqual(["id", "maxTokens"]);
+    expect(model).toEqual({ id: "plain", reasoning: true });
+    expect(model && Object.keys(model)).toEqual(["id", "reasoning"]);
   });
 
   it("skips empty/invalid IDs, non-object map values, and unsupported payload shapes", () => {
@@ -187,7 +187,7 @@ describe("OpenAI-compatible model discovery", () => {
         ],
         models: { ignored: { id: "not-used" } },
       }),
-    ).toEqual([{ id: "ok", maxTokens: 8192 }]);
+    ).toEqual([{ id: "ok" }]);
     expect(
       parseOpenAiModelListing({
         models: { key: "not-an-object", other: null },
@@ -229,7 +229,7 @@ describe("OpenAI-compatible model discovery", () => {
       baseURL: "https://models.example.test/v1",
       route: "my-local",
       apiKeyEnv: "MY_LOCAL_API_KEY",
-      model: { id: "first", contextWindow: 4096, maxTokens: 8192 },
+      model: { id: "first", contextWindow: 4096 },
     });
     expect(JSON.stringify(probe)).not.toContain(secret);
   });
@@ -662,6 +662,84 @@ describe("legacy local model migration", () => {
       "  config:",
       "    providers:",
       ...excluded,
+      "",
+    ].join("\n");
+    const document = parseYaml(text);
+    expect(migrateLegacyCoreAgentModelConfig(document)).toBe(false);
+    expect(document.toString()).toBe(text);
+  });
+
+  it("removes the v0.0.4 8192-token auto-config floor so reasoning cannot exhaust the cap", () => {
+    const text = [
+      "- id: llm-pi-ai",
+      '  name: "@deepseek-ai/dsh-llm-pi-ai"',
+      "  config:",
+      "    providers:",
+      "      splash:",
+      "        baseURL: http://192.168.0.2:8000/v1",
+      "        apiKeyEnv: SPLASH_API_KEY",
+      "        api: openai-completions",
+      "        models:",
+      "          - id: local/Qwen4-35B-A3B-4bit",
+      "            contextWindow: 1000000",
+      "            maxTokens: 8192",
+      "            input:",
+      "              - text",
+      "              - image",
+      "            reasoningEfforts:",
+      "              low: low",
+      "              high: high",
+      "              xhigh: xhigh",
+      "",
+    ].join("\n");
+    const document = parseYaml(text);
+    expect(migrateLegacyCoreAgentModelConfig(document)).toBe(true);
+    const next = document.toString();
+    expect(next).not.toContain("maxTokens: 8192");
+    expect(next).toContain("contextWindow: 1000000");
+    expect(next).toContain("reasoningEfforts:");
+
+    const again = parseYaml(next);
+    expect(migrateLegacyCoreAgentModelConfig(again)).toBe(false);
+    expect(again.toString()).toBe(next);
+  });
+
+  it("keeps an explicit small maxTokens when it does not look like the auto-config floor", () => {
+    const text = [
+      "- id: llm-pi-ai",
+      '  name: "@deepseek-ai/dsh-llm-pi-ai"',
+      "  config:",
+      "    providers:",
+      "      manual:",
+      "        baseURL: http://192.168.0.9:8000/v1",
+      "        apiKeyEnv: MANUAL_API_KEY",
+      "        api: openai-completions",
+      "        models:",
+      "          - id: manual-model",
+      "            name: Manual Friendly Name",
+      "            contextWindow: 1000000",
+      "            maxTokens: 8192",
+      "",
+    ].join("\n");
+    const document = parseYaml(text);
+    expect(migrateLegacyCoreAgentModelConfig(document)).toBe(false);
+    expect(document.toString()).toBe(text);
+  });
+
+  it("keeps a 8192 cap on a human-renamed model", () => {
+    const text = [
+      "- id: llm-pi-ai",
+      '  name: "@deepseek-ai/dsh-llm-pi-ai"',
+      "  config:",
+      "    providers:",
+      "      manual:",
+      "        baseURL: http://192.168.0.10:8000/v1",
+      "        apiKeyEnv: MANUAL_API_KEY",
+      "        api: openai-completions",
+      "        models:",
+      "          - id: manual-model",
+      "            name: My Local Qwen",
+      "            maxTokens: 8192",
       "",
     ].join("\n");
     const document = parseYaml(text);

@@ -211,7 +211,14 @@ export class DesktopController {
     this.addActivity("neutral", "隔离边界已建立", this.paths.root);
   }
 
-  private async deferOptionalBundles(): Promise<void> {
+  /**
+   * Install bundles that ship as CoreAgent defaults (Our Free Model, free search).
+   * Must run BEFORE `runtime.start()`: DSH's client module graph is composed at
+   * runtime boot from the Loader entries present at that moment. Installing a
+   * bundle after boot leaves its browser half (e.g. the Our Free Model settings
+   * page) unregistered in the already-loaded UI until the user restarts.
+   */
+  private async installDefaultBundles(): Promise<void> {
     try {
       const storeSeed = await traceAsync("seedBundledPnpmStore", () =>
         seedBundledPnpmStore(this.appRoot, this.paths.root),
@@ -299,7 +306,6 @@ export class DesktopController {
       }
     }
   }
-
   async startRuntime(safeMode = false): Promise<ActionResult> {
     startupTrace("startRuntime:begin", { safeMode });
     // Seed the bundled store before any first-launch bundle install. Doing
@@ -486,6 +492,10 @@ export class DesktopController {
               message,
             );
           }
+          // Our Free Model / free search must be on disk before the runtime
+          // boots, otherwise their browser-side client modules are never
+          // composed into this session (no settings page until a restart).
+          await this.installDefaultBundles();
         }
         const status = await traceAsync("runtime.start", () =>
           this.runtime.start({ safeMode: attemptSafeMode }),
@@ -510,13 +520,6 @@ export class DesktopController {
             "当前版本未完成官方扩展契约复核，禁止用于发布",
           );
         }
-        void this.deferOptionalBundles().catch((error) => {
-          this.addActivity(
-            "warning",
-            "后台默认组件安装未完成",
-            errorMessage(error),
-          );
-        });
         return this.result(
           true,
           status.safeMode ? "私有 Runtime 已进入安全模式" : "私有 Runtime 已启动",
@@ -1371,6 +1374,16 @@ export class DesktopController {
 
   getRuntimeSafeMode(): boolean {
     return this.runtime.getSafeMode();
+  }
+
+  /** The active profile's user patch file, watched by the Host for DSH
+   * Connector saves that need a controlled Runtime restart in production. */
+  getProfilePatchPath(): string {
+    return join(
+      this.paths.profiles,
+      CORE_AGENT_PROFILE_NAME,
+      "cordis.patch.yml",
+    );
   }
 
   getRuntimeCompatibility() {

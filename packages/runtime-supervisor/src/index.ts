@@ -394,6 +394,75 @@ function removeLegacyDuplicateWorkBuddyRows(document: Document): boolean {
   return changed;
 }
 
+const MCP_CLIENT_PLUGIN_NAME = "@deepseek-ai/dsh-mcp-client";
+
+/**
+ * Read the serverName set owned by CoreAgent's connector catalog. Those rows
+ * are registered by @coreagent/runtime-bundle, so a leftover `mcp-client`
+ * row in the profile patch would reserve the same `serverName` twice and DSH
+ * would fail activation with "serverName ... is already in use".
+ */
+function coreAgentConnectorServerNames(coreAgentHome: string): Set<string> {
+  const names = new Set<string>();
+  try {
+    const record = readJson<{ connectors?: Array<{ serverName?: unknown }> }>(
+      join(coreAgentHome, "coreagent", "connectors.json"),
+    );
+    for (const connector of record.connectors ?? []) {
+      if (typeof connector.serverName === "string" && connector.serverName !== "") {
+        names.add(connector.serverName);
+      }
+    }
+  } catch {
+    // No connector ledger yet.
+  }
+  return names;
+}
+
+function isDuplicateConnectorRow(
+  node: unknown,
+  owned: ReadonlySet<string>,
+): boolean {
+  if (!isYamlMap(node)) return false;
+  if (node.get("name") !== MCP_CLIENT_PLUGIN_NAME) return false;
+  const config = node.get("config");
+  if (!isYamlMap(config)) return false;
+  const serverName = config.get("serverName");
+  return typeof serverName === "string" && owned.has(serverName);
+}
+
+function removeDuplicateCoreAgentConnectorRows(
+  document: Document,
+  coreAgentHome: string,
+): boolean {
+  if (!isYamlSeq(document.contents)) return false;
+  const owned = coreAgentConnectorServerNames(coreAgentHome);
+  if (owned.size === 0) return false;
+  const items = document.contents.items;
+  let changed = false;
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const entry = items[index];
+    if (isDuplicateConnectorRow(entry, owned)) {
+      document.deleteIn([index]);
+      changed = true;
+      continue;
+    }
+    if (!isYamlMap(entry)) continue;
+    const inserted = entry.get("insert");
+    if (!isYamlSeq(inserted)) continue;
+    for (let child = inserted.items.length - 1; child >= 0; child -= 1) {
+      if (!isDuplicateConnectorRow(inserted.items[child], owned)) continue;
+      inserted.items.splice(child, 1);
+      changed = true;
+    }
+    if (inserted.items.length === 0) {
+      document.deleteIn([index]);
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 function removeLegacyDuplicateWorkBuddyEntry(patchPath: string): boolean {
   if (!existsSync(patchPath)) return false;
   const text = readFileSync(patchPath, "utf8");
@@ -401,6 +470,23 @@ function removeLegacyDuplicateWorkBuddyEntry(patchPath: string): boolean {
   const document = parseDocument(text, { prettyErrors: true });
   if (document.errors.length > 0) return false;
   if (!removeLegacyDuplicateWorkBuddyRows(document)) return false;
+  writeFileSync(patchPath, document.toString(), { mode: 0o600 });
+  chmodSync(patchPath, 0o600);
+  return true;
+}
+
+function removeDuplicateCoreAgentConnectorEntry(
+  patchPath: string,
+  coreAgentHome: string,
+): boolean {
+  if (!existsSync(patchPath)) return false;
+  const text = readFileSync(patchPath, "utf8");
+  if (text.trim() === "") return false;
+  const document = parseDocument(text, { prettyErrors: true });
+  if (document.errors.length > 0) return false;
+  if (!removeDuplicateCoreAgentConnectorRows(document, coreAgentHome)) {
+    return false;
+  }
   writeFileSync(patchPath, document.toString(), { mode: 0o600 });
   chmodSync(patchPath, 0o600);
   return true;
@@ -1748,6 +1834,7 @@ export function prepareCoreAgentProfile(
     ensureProductionRuntimePatch(profileDir);
   }
   removeLegacyDuplicateWorkBuddyEntry(patchPath);
+  removeDuplicateCoreAgentConnectorEntry(patchPath, options.paths.root);
 
   for (const [name, source] of [
     [BUNDLE_NAME, bundleSource],

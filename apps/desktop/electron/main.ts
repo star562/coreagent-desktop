@@ -8,7 +8,7 @@ import {
   type IpcMainInvokeEvent,
   type OpenDialogOptions,
 } from "electron";
-import { appendFileSync, existsSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, statSync, watch } from "node:fs";
 import { setDefaultResultOrder } from "node:dns";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -62,6 +62,9 @@ let creatingWindow = false;
 let harnessOrigin: string | null = null;
 let harnessReloadInFlight: Promise<void> | null = null;
 let harnessPageRefreshInFlight: Promise<void> | null = null;
+let profilePatchWatcher: ReturnType<typeof watch> | null = null;
+let profilePatchReloadTimer: ReturnType<typeof setTimeout> | null = null;
+let profileConnectorFingerprint = "";
 let harnessLaunchIntent: HarnessLaunchIntent = {
   panelId: null,
   settingsSection: null,
@@ -363,6 +366,74 @@ function requestHarnessPageRefresh(value: unknown): HarnessReloadResult {
     });
 
   return { ok: true, message: "正在刷新技能目录" };
+}
+
+/**
+ * DSH Connectors writes `mcp-server-*` rows to the profile patch and reports
+ * `restart-required` because production disables HMR. Watch the same file and
+ * perform one controlled Runtime restart after the write settles, mirroring a
+ * manual restart from 设置 → 运行状态.
+ */
+function startProfilePatchWatcher(): void {
+  stopProfilePatchWatcher();
+  if (controller === null) return;
+  const path = controller.getProfilePatchPath();
+  // Only connector rows need a controlled restart in production; model or
+  // market edits apply live and must not reload the page while the user edits.
+  const readFingerprint = (): string => {
+    try {
+      const text = readFileSync(path, "utf8");
+      return text
+        .split("\n")
+        .filter((line: string) =>
+          /dsh-mcp-client|mcp-server-|serverName:|mcpServers|^\s*- id: mcp-/.test(
+            line,
+          ),
+        )
+        .join("\n");
+    } catch {
+      return "";
+    }
+  };
+  profileConnectorFingerprint = readFingerprint();
+  const schedule = (): void => {
+    const next = readFingerprint();
+    if (next === "" || next === profileConnectorFingerprint) return;
+    profileConnectorFingerprint = next;
+    if (profilePatchReloadTimer !== null) clearTimeout(profilePatchReloadTimer);
+    profilePatchReloadTimer = setTimeout(() => {
+      profilePatchReloadTimer = null;
+      if (harnessReloadInFlight !== null) return;
+      const reload = requestHarnessReload({
+        panelId: "mcp-manager",
+        settingsSection: null,
+      });
+      if (!reload.ok && window !== null && !window.isDestroyed()) {
+        console.warn("[profile-patch:reload-skipped]", reload.message);
+      }
+    }, 1_200);
+  };
+  try {
+    profilePatchWatcher = watch(path, { persistent: false }, () => schedule());
+    profilePatchWatcher.on("error", (error) => {
+      console.warn("[profile-patch:watch-error]", error);
+    });
+  } catch {
+    // A missing patch file is normal before the first profile write.
+  }
+}
+
+function stopProfilePatchWatcher(): void {
+  if (profilePatchReloadTimer !== null) {
+    clearTimeout(profilePatchReloadTimer);
+    profilePatchReloadTimer = null;
+  }
+  try {
+    profilePatchWatcher?.close();
+  } catch {
+    // best effort
+  }
+  profilePatchWatcher = null;
 }
 
 function handle(channel: string, handler: (...args: unknown[]) => unknown): void {
@@ -887,6 +958,7 @@ async function createWindow(): Promise<void> {
       await traceAsync("loadAuthenticatedHarness", () =>
         loadAuthenticatedHarness(),
       );
+      startProfilePatchWatcher();
       await announceSafeMode();
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -957,6 +1029,10 @@ if (!hasSingleInstanceLock) {
   });
 
   app.on("window-all-closed", () => app.quit());
+
+  app.on("will-quit", () => {
+    stopProfilePatchWatcher();
+  });
 
   app.on("before-quit", (event) => {
     if (!exitCoordinator.shouldIntercept()) return;

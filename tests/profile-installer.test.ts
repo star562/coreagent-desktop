@@ -1468,7 +1468,7 @@ export { readMemsearchConfigValue };
     ).toMatchObject({
       version: "2.5.21",
       installedVersion: null,
-      compatibilityPatches: [],
+      compatibilityPatches: ["dsh-armory-waiting-authorization-status-2.5.21"],
     });
     const recordedAt = (JSON.parse(readFileSync(first.path, "utf8")) as {
       recordedAt: string;

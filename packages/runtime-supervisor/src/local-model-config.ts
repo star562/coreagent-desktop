@@ -23,6 +23,8 @@ export interface NormalizedOpenAiModel {
   name?: string;
   contextWindow?: number;
   maxTokens?: number;
+  /** True when the endpoint advertises `reasoning.thinks`; used for safe defaults. */
+  reasoning?: boolean;
 }
 
 export interface FetchOpenAiCompatibleModelOptions {
@@ -80,12 +82,27 @@ const MODEL_NAME_PATHS = [
   ["displayName"],
 ] as const;
 
+// Provider-level budgets for DSH's official `thinkingTokenBudgetField` hook.
+// Splash advertises `reasoning.thinks` but no output cap; without a budget the
+// high default thinking level can consume the whole output reservation.
+const LOCAL_THINKING_BUDGETS = {
+  low: 2048,
+  medium: 8192,
+  high: 16384,
+};
+
+// DSH's official OpenAI-compatible thinking-budget hook. Splash exposes
+// `reasoning.thinks` without advertising an output cap; without this field
+// high-effort reasoning can consume the adapter's whole output reservation and
+// finish with `length` before the visible answer is produced.
+
 const LLM_PI_AI_ENTRY_ID = "llm-pi-ai";
 const LLM_PI_AI_PLUGIN_NAME = "@deepseek-ai/dsh-llm-pi-ai";
 
-// Detection only: older CoreAgent builds injected this value as a guessed
-// output cap. It is never used as a configuration default.
+// Detection only: older CoreAgent builds injected guessed output caps. They
+// are never used as configuration defaults.
 const LEGACY_INFERRED_MAX_TOKENS = 32_768;
+const LEGACY_FLOOR_MAX_TOKENS = 8_192;
 const LEGACY_MIGRATION_EXCLUDED_ROUTES = new Set([
   "omlx",
   "qwen-token-plan-cn",
@@ -171,8 +188,15 @@ export function normalizeOpenAiModel(
   const contextWindow = firstPositiveInteger(raw, CONTEXT_WINDOW_PATHS);
   if (contextWindow !== undefined) model.contextWindow = contextWindow;
   const maxTokens = firstPositiveInteger(raw, MAX_OUTPUT_TOKEN_PATHS);
-  // 调用层输出预算兜底：防止思考 token 吃光小预算导致 finish_reason=length 截断。
-  model.maxTokens = Math.max(maxTokens ?? 0, 8192);
+  // A model entry's `maxTokens` becomes DSH's per-request output cap. Only
+  // record a value the endpoint actually advertises; inventing a small floor
+  // here makes reasoning tokens exhaust the cap and surfaces as
+  // "已达到输出 token 上限" (finish_reason=length). When omitted, DSH applies
+  // its own default (128000) and clamps it to the context window.
+  if (maxTokens !== undefined) model.maxTokens = maxTokens;
+  if (isRecord(raw.reasoning) && raw.reasoning.thinks === true) {
+    model.reasoning = true;
+  }
   return model;
 }
 
@@ -324,6 +348,9 @@ function modelNodeValue(
     value.contextWindow = model.contextWindow;
   }
   if (model.maxTokens !== undefined) value.maxTokens = model.maxTokens;
+  if (model.reasoning === true) {
+    value.compat = { thinkingTokenBudgetField: "thinking_token_budget" };
+  }
   return value;
 }
 
@@ -354,7 +381,31 @@ function applyModelFields(
     node.set("maxTokens", model.maxTokens);
     changed = true;
   }
+  if (model.reasoning === true) {
+    const compat = node.get("compat");
+    if (
+      !isYamlMap(compat) ||
+      compat.get("thinkingTokenBudgetField") !== "thinking_token_budget"
+    ) {
+      node.set("compat", { thinkingTokenBudgetField: "thinking_token_budget" });
+      changed = true;
+    }
+  }
   return changed;
+}
+
+function applyThinkingBudgets(provider: YAMLMap): boolean {
+  const current = provider.get("thinkingBudgets");
+  if (
+    isYamlMap(current) &&
+    current.get("low") === LOCAL_THINKING_BUDGETS.low &&
+    current.get("medium") === LOCAL_THINKING_BUDGETS.medium &&
+    current.get("high") === LOCAL_THINKING_BUDGETS.high
+  ) {
+    return false;
+  }
+  provider.set("thinkingBudgets", LOCAL_THINKING_BUDGETS);
+  return true;
 }
 
 function parsePatchDocument(patchPath: string): Document {
@@ -447,6 +498,9 @@ export function upsertOpenAiCompatibleProviderConfig(
         baseURL: input.baseURL,
         apiKeyEnv: input.apiKeyEnv,
         api: "openai-completions",
+        ...(input.model.reasoning === true
+          ? { thinkingBudgets: LOCAL_THINKING_BUDGETS }
+          : {}),
         models: [modelNodeValue(input.model)],
       }),
     );
@@ -466,6 +520,12 @@ export function upsertOpenAiCompatibleProviderConfig(
     }
     if (provider.get("api") !== "openai-completions") {
       provider.set("api", "openai-completions");
+      changed = true;
+    }
+    if (
+      input.model.reasoning === true &&
+      applyThinkingBudgets(provider)
+    ) {
       changed = true;
     }
     const models = provider.get("models");
@@ -533,12 +593,65 @@ export function migrateLegacyCoreAgentModelConfig(
       if (!isYamlMap(model)) continue;
       const modelId = model.get("id");
       if (typeof modelId !== "string" || modelId === "") continue;
-      if (model.get("name") !== modelId) continue;
-      if (model.get("maxTokens") !== LEGACY_INFERRED_MAX_TOKENS) continue;
-      if (!model.has("reasoning")) continue;
-      model.delete("reasoning");
-      model.delete("maxTokens");
-      changed = true;
+      // Auto-config omits `name` when the endpoint does not advertise a display
+      // name (Splash is one such endpoint), so accept both unnamed and
+      // id-as-name entries while still leaving human-renamed models alone.
+      const modelName = model.get("name");
+      if (modelName !== undefined && modelName !== modelId) continue;
+      if (model.get("maxTokens") === LEGACY_INFERRED_MAX_TOKENS && model.has("reasoning")) {
+        model.delete("reasoning");
+        model.delete("maxTokens");
+        changed = true;
+      }
+      // v0.0.4 auto-config wrote 8192 whenever /v1/models omitted an output
+      // cap. Repair that generated value so a long answer or reasoning phase
+      // is no longer cut off at 8192 tokens. Leave explicit user caps alone
+      // unless they have the exact auto-config shape (single model, id/name
+      // identical, large context).
+      if (
+        model.get("maxTokens") === LEGACY_FLOOR_MAX_TOKENS &&
+        !model.has("reasoning")
+      ) {
+        model.delete("maxTokens");
+        changed = true;
+      }
+      // Existing reasoning-capable local routes (e.g. Splash) were written
+      // before DSH exposed the thinking-budget hook. Add it on the provider
+      // and the model so long reasoning cannot consume the whole output cap.
+      const hasReasoningLevels =
+        model.has("reasoningEfforts") && model.get("reasoningEfforts") !== false;
+      if (hasReasoningLevels) {
+        const compat = model.get("compat");
+        const compatObject = isYamlMap(compat)
+          ? Object.fromEntries(
+              compat.items
+                .map((pair) => {
+                  const key = pair.key;
+                  if (
+                    key === null ||
+                    typeof key !== "object" ||
+                    !("value" in key)
+                  ) {
+                    return undefined;
+                  }
+                  return [String((key as { value?: unknown }).value), pair.value];
+                })
+                .filter((entry): entry is [string, unknown] => entry !== undefined),
+            )
+          : {};
+        if (
+          !isYamlMap(compat) ||
+          compat.get("thinkingTokenBudgetField") !==
+            "thinking_token_budget"
+        ) {
+          model.set("compat", {
+            ...compatObject,
+            thinkingTokenBudgetField: "thinking_token_budget",
+          });
+          changed = true;
+        }
+        if (applyThinkingBudgets(provider)) changed = true;
+      }
     }
   }
   return changed;

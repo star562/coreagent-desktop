@@ -68,6 +68,19 @@ export interface ResidentCompatibilityRecord {
 
 export const PROFILE_COMPATIBILITY_PATCHES: ProfileCompatibilityPatch[] = [
   {
+    id: "dsh-armory-waiting-authorization-status-2.5.21",
+    name: "dsh-armory",
+    version: "2.5.21",
+    file: "lib/mcp-registry.js",
+    sourceSha256:
+      "f8b140802a2534caaf8212ecfd349cc38148622ab6a209473db47c89b56f5e4d",
+    targetSha256:
+      "d84753b83521b70ab10f912fe95eeada802698b47cff0f919d1717b7a9ac75f3",
+    source: '\t"waiting-credentials": "failed",',
+    target:
+      '\t"waiting-credentials": "failed",\n\t"waiting-authorization": "waiting",',
+  },
+  {
     id: "workspace-menu-cordis-root-2.1.0",
     name: "@0imzero/dsh-workspace-menu",
     version: "2.1.0",

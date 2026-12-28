@@ -111,6 +111,20 @@ afterEach(() => {
 });
 
 describe("free-search default wiring", () => {
+  it("installs default bundles before the runtime composes client modules", () => {
+    const controller = readFileSync(
+      join(import.meta.dirname, "..", "apps", "desktop", "electron", "controller.ts"),
+      "utf8",
+    );
+    const start = controller.indexOf("await this.installDefaultBundles();");
+    const boot = controller.indexOf("this.runtime.start({ safeMode: attemptSafeMode })");
+    expect(start).toBeGreaterThan(-1);
+    expect(boot).toBeGreaterThan(start);
+    // No post-boot deferred install may remain: a bundle installed after the
+    // runtime boots has no browser client module until the next restart.
+    expect(controller).not.toContain("void this.deferOptionalBundles()");
+  });
+
   it("pins dsh-free-search as a resident bundle at the verified DSH baseline", () => {
     expect(DEFAULT_FREE_SEARCH_BUNDLE.name).toBe("dsh-free-search");
     expect(DEFAULT_FREE_SEARCH_BUNDLE.version).toBe("1.4.5");
