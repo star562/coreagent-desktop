@@ -15585,6 +15585,26 @@ window.__ModuleLoader__.load({
           [data-coreagent-brand="sidebar-mark"] {
           margin-top: 2px;
         }
+
+        /* Collapsed Mac rail: keep the same vertical rhythm as the expanded
+           sidebar. Upstream's collapsed padding starts at 18px and the
+           expanded title-row padding above only matches rows that contain
+           the brand name, so without this the toggle, new-session button and
+           nav icons jump up by 26-34px when the sidebar collapses. */
+        html[data-coreagent-platform="darwin"]:not([data-fullscreen])
+          .hHd-Xa_root.hHd-Xa_collapsed {
+          padding-top: 48px !important;
+        }
+
+        html[data-coreagent-platform="darwin"]:not([data-fullscreen])
+          .hHd-Xa_root.hHd-Xa_collapsed .hHd-Xa_logoRow {
+          margin-bottom: 8px !important;
+        }
+
+        html[data-coreagent-platform="darwin"]:not([data-fullscreen])
+          .hHd-Xa_root.hHd-Xa_collapsed .hHd-Xa_newSessionRow {
+          margin-bottom: 20px !important;
+        }
       `;
       document.head.appendChild(style);
       const hidden = new Set();

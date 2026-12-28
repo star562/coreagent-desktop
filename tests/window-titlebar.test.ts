@@ -306,4 +306,17 @@ describe("window chrome wiring", () => {
     // Never switch the harness into desktop mode; it stalls boot.
     expect(brand).not.toContain("html[data-platform");
   });
+
+  it("keeps the collapsed macOS icon rail at the expanded top rhythm", () => {
+    const brand = read("plugins", "coreagent-runtime", "client", "brand.js");
+    expect(brand).toMatch(
+      /html\[data-coreagent-platform="darwin"\]:not\(\[data-fullscreen\]\)\s+\.hHd-Xa_root\.hHd-Xa_collapsed\s*\{\s*padding-top:\s*48px\s*!important;/s,
+    );
+    expect(brand).toMatch(
+      /html\[data-coreagent-platform="darwin"\]:not\(\[data-fullscreen\]\)\s+\.hHd-Xa_root\.hHd-Xa_collapsed\s+\.hHd-Xa_logoRow\s*\{\s*margin-bottom:\s*8px\s*!important;/s,
+    );
+    expect(brand).toMatch(
+      /html\[data-coreagent-platform="darwin"\]:not\(\[data-fullscreen\]\)\s+\.hHd-Xa_root\.hHd-Xa_collapsed\s+\.hHd-Xa_newSessionRow\s*\{\s*margin-bottom:\s*20px\s*!important;/s,
+    );
+  });
 });

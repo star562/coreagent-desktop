@@ -22,7 +22,7 @@
       "package.json": "4fcf179de73280abd3d15437137c54a661fa9e71717d44ff8cf5336dfed88f45",
       "cordis.patch.yml": "abe069490ae97631a9f7490e5f82df847e02b1cfae32ac6eb0c44b99d2992a81",
       "dist/index.js": "4316a415179436de1303d5b7b108b2cc6ecc8b74bc5081833836bdfe57f880c6",
-      "dist/client.js": "b642496f98e4b661914da630f31caff855c11e97e9bfc573515b89d3104c783c"
+      "dist/client.js": "c8ded26e7125cac7876ed2271c914cfb39d670c897058fc10b720a12cb79090f"
     }
   },
   "patchTargets": [
