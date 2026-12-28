@@ -137,7 +137,7 @@ export class DesktopController {
     this.appVersion =
       typeof manifest.version === "string" && manifest.version !== ""
         ? manifest.version
-        : "0.0.4";
+        : "0.0.4-rc.1";
     this.paths = resolveCoreAgentPaths({ flavor: options.flavor ?? "dev" });
     this.dshHomes = discoverDshHomes();
     assertIsolatedHome(this.paths.root, this.dshHomes);

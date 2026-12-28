@@ -99,8 +99,8 @@ importers:
         specifier: ^5.0.4
         version: 5.2.0(vite@7.3.8(@types/node@24.19.5)(tsx@4.23.15)(yaml@2.9.1))
       electron:
-        specifier: ^44.11.5
-        version: 44.13.3
+        specifier: 44.11.5
+        version: 44.11.5
       lucide-react:
         specifier: ^0.468.0
         version: 0.468.0(react@19.3.1)
@@ -5059,8 +5059,8 @@ packages:
   electron-to-chromium@1.5.507:
     resolution: {integrity: sha512-uR9fQz2A5gviIOJueAb53QLIG6TnKByiRDREx3qSw1lNNt1shbwkMd6Is4VvZiJMvSadFtIq4GjmvDpp5HaNbw==}
 
-  electron@44.13.3:
-    resolution: {integrity: sha512-VFCku/rEz2AcJHoHpN0uFPrgP73fYndX8QlDyG+EDJ/9i2Bv0sUHMmkEwgcbfjKgB6cmaKmXiP9ozX/HEHflNg==}
+  electron@44.11.5:
+    resolution: {integrity: sha512-FgtBBAgWRyT/k2LbXDvlnHQRtc35sfp4UaWjYvktsh2HWWYSnfA/DnYGEOxQUZXpcp4EELj37x5zSSrh585nwg==}
     engines: {node: '>= 22.12.0'}
     hasBin: true
 
@@ -13444,7 +13444,7 @@ snapshots:
 
   electron-to-chromium@1.5.507: {}
 
-  electron@44.13.3:
+  electron@44.11.5:
     dependencies:
       '@electron-internal/extract-zip': 1.0.11
       '@electron/get': 5.1.1

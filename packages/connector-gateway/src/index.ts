@@ -171,7 +171,7 @@ export class ConnectorGateway {
     });
     const client = new Client({
       name: `coreagent-gateway/${record.definition.id}`,
-      version: "0.0.4",
+      version: "0.0.4-rc.1",
     });
 
     record.transport = transport;

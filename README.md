@@ -8,7 +8,7 @@
 把 DeepSeek Harness 的 Agent 能力装进一个开箱即用的桌面应用：私有 Runtime、插件市场、专家 / 技能 / 连接器、免费搜索与模型、工作区文件预览、移动端远程连接。</p>
 
 <p align="center">
-  <a href="https://github.com/star562/coreagent-desktop/releases"><img src="https://img.shields.io/badge/version-v0.0.4-2563eb" alt="Version" /></a>
+  <a href="https://github.com/star562/coreagent-desktop/releases"><img src="https://img.shields.io/badge/version-v0.0.4--rc.1-2563eb" alt="Version" /></a>
   <a href="https://github.com/deepseek-ai/deepseek-harness"><img src="https://img.shields.io/badge/DSH-0.3.0--rc.4-0ea5e9" alt="DSH" /></a>
   <a href="https://www.electronjs.org/"><img src="https://img.shields.io/badge/Electron-44-334155" alt="Electron" /></a>
   <a href="https://github.com/star562/coreagent-desktop/releases"><img src="https://img.shields.io/badge/macOS-arm64-black" alt="macOS" /></a>
