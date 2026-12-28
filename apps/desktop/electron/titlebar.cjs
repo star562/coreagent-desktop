@@ -99,6 +99,61 @@ function windowsTitlebarCss() {
     [data-windows-titlebar] [data-sidebar-opener] {
       -webkit-app-region: no-drag !important;
     }
+    /* DSH 0.3 collapses the Windows sidebar to a zero-width strip and hides
+       the panel/workspace/footer regions (only two caption buttons remain).
+       CoreAgent's users expect the macOS-style 56px icon rail. Keep the
+       upstream grid tracks (so an open right sidebar keeps its width) and
+       let the 56px sidebar column overflow into the center track while the
+       center column reserves the same 56px through its inline margin. */
+    [data-windows-titlebar]
+      .pI_x6G_frame[data-sidebar-collapsed] {
+      --dsh-windows-sidebar-width: 56px !important;
+    }
+    [data-windows-titlebar]
+      .pI_x6G_frame[data-sidebar-collapsed]
+      .pI_x6G_sidebarCol {
+      width: 56px !important;
+      position: relative;
+      z-index: 5;
+    }
+    [data-windows-titlebar]
+      .pI_x6G_frame[data-sidebar-collapsed]
+      .pI_x6G_centerCol {
+      margin-left: 56px;
+    }
+    [data-windows-titlebar] .hHd-Xa_root.hHd-Xa_collapsed {
+      padding: 8px 10px 6px !important;
+    }
+    [data-windows-titlebar] .hHd-Xa_root.hHd-Xa_collapsed .hHd-Xa_logoRow {
+      height: 36px !important;
+      margin-bottom: 12px !important;
+      padding: 0 !important;
+      justify-content: flex-start !important;
+      overflow: visible !important;
+    }
+    [data-windows-titlebar] .hHd-Xa_root.hHd-Xa_collapsed .hHd-Xa_toggle,
+    [data-windows-titlebar] .hHd-Xa_root.hHd-Xa_collapsed .hHd-Xa_newSession {
+      position: static !important;
+      top: auto !important;
+      left: auto !important;
+      transform: none !important;
+      width: 36px !important;
+      height: 36px !important;
+      margin: 0 !important;
+    }
+    [data-windows-titlebar] .hHd-Xa_root.hHd-Xa_collapsed .hHd-Xa_newSessionRow {
+      margin: 0 0 12px !important;
+    }
+    [data-windows-titlebar] .hHd-Xa_root.hHd-Xa_collapsed .hHd-Xa_panelList,
+    [data-windows-titlebar] .hHd-Xa_root.hHd-Xa_collapsed .hHd-Xa_regionArea,
+    [data-windows-titlebar] .hHd-Xa_root.hHd-Xa_collapsed .hHd-Xa_footArea {
+      display: flex !important;
+    }
+    [data-windows-titlebar] .hHd-Xa_root.hHd-Xa_collapsed .hHd-Xa_panelList {
+      flex-direction: column;
+      gap: 12px;
+      margin: 0 0 12px;
+    }
     ${captionNoDragCss()}
     html[${MODAL_OPEN_ATTRIBUTE}] #${DRAG_REGION_ID} {
       display: none !important;

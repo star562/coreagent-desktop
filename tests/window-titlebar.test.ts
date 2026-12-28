@@ -74,6 +74,24 @@ describe("window titlebar markers", () => {
     );
     expect(css).not.toMatch(/\n\s*button,\n\s*a,/);
   });
+
+  it("restores the 56px Windows collapsed icon rail without hiding icons", () => {
+    const css = windowsTitlebarCss();
+    expect(css).toContain("--dsh-windows-sidebar-width: 56px !important");
+    expect(css).toContain(".pI_x6G_sidebarCol");
+    expect(css).toContain("width: 56px !important");
+    expect(css).toContain(".pI_x6G_centerCol");
+    expect(css).toContain("margin-left: 56px");
+    expect(css).toContain(".hHd-Xa_panelList");
+    expect(css).toContain("display: flex !important");
+    expect(css).toContain(".hHd-Xa_regionArea");
+    expect(css).toContain(".hHd-Xa_footArea");
+    expect(css).toContain(".hHd-Xa_toggle");
+    expect(css).toContain("position: static !important");
+    expect(css).not.toContain(
+      ".pI_x6G_frame[data-sidebar-collapsed] {\n      grid-template-columns",
+    );
+  });
 });
 
 describe("scroll drag region refresh", () => {
